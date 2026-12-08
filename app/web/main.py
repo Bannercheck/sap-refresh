@@ -1,12 +1,16 @@
-"""Web arayüzü (FastAPI + Jinja2): giriş, çıkış ve salt okunur sayfalar.
+"""Web arayüzü (FastAPI + Jinja2): giriş, çıkış, görüntüleme ve çalıştırma işlemleri.
 
 Durum değiştiren her istek POST'tur ve CSRF belirteci ister (`require_csrf`). Girişsiz
 istekler `/login`'e yönlenir; yalnızca `/login` ve `/static/*` girişsiz açıktır.
+`advance` arka planda (`Worker`) yürür; diğer işlemler senkrondur. İşlem hataları 500 değil,
+çalıştırma sayfasında tek kullanımlık, oturuma bağlı bir hata bandıdır (`FlashStore`).
 """
 
+import hashlib
 import hmac
 import re
 import secrets
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -19,15 +23,17 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
 from app.engine.catalog import ID_RE, PHASES
-from app.engine.engine import Engine, EngineError
+from app.engine.engine import LOCKED, Engine, EngineError
 from app.engine.inventory import System
 from app.engine.runner import Runner, SSHRunner
 from app.engine.store import RUN_STATES, RunRow, Store
-from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, list_sids,
-                         load_catalog_safe, load_system_for, open_store, read_diff)
+from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, build_engine,
+                         list_sids, load_catalog_safe, load_system_for, open_store, read_diff,
+                         read_pre)
 from app.steps import HANDLERS
 from app.web.auth import authenticate
 from app.web.webdb import WebDb
+from app.web.worker import Worker
 
 SESSION_COOKIE = "sr_session"
 LOGIN_CSRF_COOKIE = "sr_csrf"
@@ -47,6 +53,20 @@ STEP_STATUS_NAMES = {
     "waiting": "Onay bekliyor",
     "skipped": "Atlandı",
 }
+ACTION_NAMES = {
+    "login": "Giriş",
+    "logout": "Çıkış",
+    "start": "Başlatıldı",
+    "advance": "İlerletildi",
+    "advance_error": "İlerletme hatası",
+    "confirm_restore": "Restore onaylandı",
+    "confirm_restore_rejected": "Restore onayı reddedildi",
+    "done": "Tamamlandı işaretlendi",
+    "retry": "Tekrar denendi",
+    "skip": "Atlandı",
+}
+ADVANCEABLE = ("PRE", "POST", "CHECK")
+SKIPPABLE = ("failed", "waiting", "pending")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
 _AUDIT_LIMIT = 10_000
 _HERE = Path(__file__).resolve().parent
@@ -69,11 +89,29 @@ def _fmt_time(value: str | None) -> str:
 templates = Jinja2Templates(directory=_HERE / "templates")
 templates.env.filters["fmt_time"] = _fmt_time
 templates.env.globals.update(state_names=STATE_NAMES, phase_names=PHASE_NAMES,
-                             step_status_names=STEP_STATUS_NAMES, run_states=RUN_STATES)
+                             step_status_names=STEP_STATUS_NAMES, run_states=RUN_STATES,
+                             action_names=ACTION_NAMES, advanceable=ADVANCEABLE,
+                             skippable=SKIPPABLE, locked_message=LOCKED)
 
 
 class LoginRequired(Exception):
     pass
+
+
+class FlashStore:
+    """Tek kullanımlık hata mesajları; bellekte, oturum belirtecinin özetiyle anahtarlı."""
+
+    def __init__(self):
+        self._items: dict[str, list[str]] = {}
+        self._lock = threading.Lock()
+
+    def add(self, key: str, message: str) -> None:
+        with self._lock:
+            self._items.setdefault(key, []).append(message)
+
+    def pop(self, key: str) -> list[str]:
+        with self._lock:
+            return self._items.pop(key, [])
 
 
 # --- yardımcılar ---
@@ -117,6 +155,10 @@ async def require_csrf(request: Request, user: str = Depends(require_user)) -> s
     return user
 
 
+def _flash_key(request: Request) -> str:
+    return hashlib.sha256(request.cookies.get(SESSION_COOKIE, "").encode()).hexdigest()
+
+
 def _set_cookie(request: Request, response: Response, name: str, value: str) -> None:
     response.set_cookie(name, value, path="/", httponly=True, samesite="strict",
                         secure=request.app.state.secure_cookies)
@@ -143,16 +185,54 @@ def _has_diff(paths: Paths, run_id: int, step_id: str) -> bool:
     return (Path(paths.data) / "runs" / str(run_id) / "snapshot" / step_id / "diff.json").exists()
 
 
+def _advance_error(db: WebDb, run_id: int) -> str | None:
+    """Son advance/advance_error kaydı hataysa mesajı; sonrasında başarılı advance varsa None."""
+    for a in db.audit_rows(run_id, limit=_AUDIT_LIMIT):
+        if a.action in ("advance", "advance_error"):
+            return a.detail if a.action == "advance_error" else None
+    return None
+
+
+def _pre_table(data: dict) -> dict:
+    table = _row_table(data["rows"])
+    if not table["rows"]:
+        table["columns"] = [str(c) for c in data["columns"]]
+    return table
+
+
+def _manual_info(paths: Paths, run_id: int, step, titles: dict) -> dict:
+    """Bekleyen manual adım: talimat ve `params.show` adımlarının ön hazırlık kayıtları."""
+    shows = []
+    for show_id in step.params.get("show") or []:
+        try:
+            tables = [(name, _pre_table(d)) for name, d in read_pre(paths, run_id, show_id).items()]
+            error = None
+        except ServiceError as exc:
+            tables, error = [], str(exc)
+        shows.append({"step_id": show_id, "title": titles.get(show_id, show_id),
+                      "tables": tables, "error": error})
+    return {"instructions": step.params.get("instructions"), "shows": shows}
+
+
 def _run_context(request: Request, run_id: int) -> dict:
     st = request.app.state
     run = _get_run(st.store, run_id)
     catalog, catalog_error = load_catalog_safe(st.paths)
     rows = st.store.steps(run.id)
+    titles = {s.id: s.title for s in catalog}
+    by_id = {s.id: s for s in catalog}
+    running = st.worker.is_running(run.id)
     return {
         "run": run,
+        "running": running,
+        # Çalışırken eski hata gösterilmez: yeni deneme sürüyor.
+        "advance_error": None if running else _advance_error(st.webdb, run.id),
+        "manual": {(r.step_id, r.phase): _manual_info(st.paths, run.id, by_id[r.step_id], titles)
+                   for r in rows if r.status == "waiting" and r.step_id in by_id
+                   and by_id[r.step_id].type == "manual"},
         "rows": rows,
         "phases": [(ph, [r for r in rows if r.phase == ph]) for ph in PHASES],
-        "titles": {s.id: s.title for s in catalog},
+        "titles": titles,
         "disabled": [s for s in catalog if not s.enabled],
         "diff_steps": {r.step_id for r in rows if _has_diff(st.paths, run.id, r.step_id)},
         "catalog_error": catalog_error,
@@ -208,6 +288,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.now = now
     app.state.webdb = WebDb(Path(paths.data) / "web.db")
     app.state.store = open_store(paths)
+    app.state.worker = Worker(paths, runner_factory, app.state.webdb)
+    app.state.flash = FlashStore()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -270,6 +352,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
 
     @app.post("/logout")
     def logout(request: Request, user: str = Depends(require_csrf)):
+        app.state.flash.pop(_flash_key(request))
         app.state.webdb.delete_session(request.cookies[SESSION_COOKIE])
         app.state.webdb.audit(user, "logout")
         response = RedirectResponse("/login", status_code=303)
@@ -283,7 +366,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         db: WebDb = app.state.webdb
         items = [{"run": r, "starter": _starter(db, r.id)} for r in app.state.store.list_runs()]
         return _render(request, "runs.html", {"title": "Çalıştırmalar", "runs": items,
-                                              "sids": list_sids(paths)})
+                                              "sids": list_sids(paths),
+                                              "errors": app.state.flash.pop(_flash_key(request))})
 
     @app.get("/plan/{sid}")
     def plan(request: Request, sid: str, user: str = Depends(require_user)):
@@ -311,11 +395,13 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     def run_page(request: Request, run_id: int, user: str = Depends(require_user)):
         ctx = _run_context(request, run_id)
         ctx["title"] = f"Çalıştırma {run_id}"
+        ctx["errors"] = app.state.flash.pop(_flash_key(request))
         return _render(request, "run.html", ctx)
 
     @app.get("/runs/{run_id}/steps")
     def run_steps(request: Request, run_id: int, user: str = Depends(require_user)):
-        return _render(request, "_steps.html", _run_context(request, run_id))
+        # oob: yoklama yanıtı hata bandı bölgesini (#run-alerts) de günceller.
+        return _render(request, "_steps.html", {**_run_context(request, run_id), "oob": True})
 
     @app.get("/runs/{run_id}/diff/{step_id}")
     def diff_page(request: Request, run_id: int, step_id: str,
@@ -367,5 +453,91 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         return _render(request, "audit.html", {
             "title": f"İşlem kaydı: Çalıştırma {run.id}", "run": run,
             "audit": app.state.webdb.audit_rows(run.id, limit=_AUDIT_LIMIT)})
+
+    # --- işlemler ---
+
+    def back(run_id: int) -> RedirectResponse:
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+
+    def flash(request: Request, message: str) -> None:
+        app.state.flash.add(_flash_key(request), message)
+
+    def checked_step(run_id: int, step: str, phase: str) -> RunRow:
+        """Bir şeye dokunmadan önce: çalıştırma var mı, adım ve faz geçerli mi (yoksa 404)."""
+        run = _get_run(app.state.store, run_id)
+        if not ID_RE.fullmatch(step) or phase not in PHASES:
+            raise HTTPException(404, f"Adım bulunamadı: {step} ({phase})")
+        return run
+
+    def engine_action(request: Request, run: RunRow, user: str, action: str, detail: str,
+                      call: Callable[[Engine], None]) -> RedirectResponse:
+        """Senkron motor işlemi; hata 500 değil, tek kullanımlık bant. Başarıda işlem kaydı."""
+        if app.state.worker.is_running(run.id):
+            flash(request, LOCKED)
+            return back(run.id)
+        try:
+            call(build_engine(paths, run.sid))
+        except (EngineError, ServiceError) as exc:
+            flash(request, str(exc))
+            return back(run.id)
+        app.state.webdb.audit(user, action, run.id, detail)
+        return back(run.id)
+
+    @app.post("/runs")
+    def start(request: Request, sid: str = Form(""), user: str = Depends(require_csrf)):
+        try:
+            run_id = build_engine(paths, sid).start()
+        except (EngineError, ServiceError) as exc:
+            flash(request, f"Çalıştırma başlatılamadı: {exc}")
+            return RedirectResponse("/", status_code=303)
+        app.state.webdb.audit(user, "start", run_id, sid)
+        return back(run_id)
+
+    @app.post("/runs/{run_id}/advance")
+    def advance(request: Request, run_id: int, user: str = Depends(require_csrf)):
+        run = _get_run(app.state.store, run_id)
+        if run.state not in ADVANCEABLE:
+            flash(request, f"Bu durumda ilerletilemez: {STATE_NAMES.get(run.state, run.state)}")
+        elif not app.state.worker.advance(run.id, user):
+            flash(request, LOCKED)
+        return back(run.id)
+
+    @app.post("/runs/{run_id}/confirm-restore")
+    def confirm_restore(request: Request, run_id: int, sid_confirm: str = Form(""),
+                        user: str = Depends(require_csrf)):
+        run = _get_run(app.state.store, run_id)
+        if sid_confirm != run.sid:
+            app.state.webdb.audit(user, "confirm_restore_rejected", run.id, sid_confirm[:50])
+            flash(request, f"SID eşleşmiyor: onaylamak için {run.sid} yazın")
+            return back(run.id)
+        return engine_action(request, run, user, "confirm_restore", run.sid,
+                             lambda e: e.confirm_restore(run.id))
+
+    @app.post("/runs/{run_id}/steps/{step}/{phase}/done")
+    def done(request: Request, run_id: int, step: str, phase: str, note: str = Form(""),
+             user: str = Depends(require_csrf)):
+        run = checked_step(run_id, step, phase)
+        note = note.strip()
+        detail = f"{step} ({phase})" + (f": {note}" if note else "")
+        return engine_action(request, run, user, "done", detail,
+                             lambda e: e.confirm_manual(run.id, step, phase, note))
+
+    @app.post("/runs/{run_id}/steps/{step}/{phase}/retry")
+    def retry(request: Request, run_id: int, step: str, phase: str,
+              user: str = Depends(require_csrf)):
+        run = checked_step(run_id, step, phase)
+        return engine_action(request, run, user, "retry", f"{step} ({phase})",
+                             lambda e: e.retry(run.id, step, phase))
+
+    @app.post("/runs/{run_id}/steps/{step}/{phase}/skip")
+    def skip(request: Request, run_id: int, step: str, phase: str, reason: str = Form(""),
+             user: str = Depends(require_csrf)):
+        run = checked_step(run_id, step, phase)
+        reason = reason.strip()
+        if not reason:
+            flash(request, f"{step}: atlamak için gerekçe yazın")
+            return back(run.id)
+        return engine_action(request, run, user, "skip", f"{step} ({phase}): {reason}",
+                             lambda e: e.skip(run.id, step, phase, reason))
 
     return app

@@ -7,6 +7,7 @@
   <title>{{ title|default("SAP refresh") }} – SAP refresh</title>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
 </head>
 <body{% if csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
   <a class="skip-link" href="#main">İçeriğe geç</a>
@@ -34,6 +35,7 @@
     {%- for msg in warnings|default([]) %}
     <p class="flash flash-warning">{{ msg }}</p>
     {%- endfor %}
+    {% block alerts %}{% endblock %}
   </div>
   <main id="main" class="page">
     {% block content %}

@@ -94,8 +94,8 @@
       <tr>
         <td data-label="Zaman">{{ when(a.at) }}</td>
         <td data-label="Kullanıcı">{{ a.user }}</td>
-        <td data-label="İşlem">{{ a.action }}</td>
-        <td data-label="Ayrıntı">{{ a.detail or "-" }}</td>
+        <td data-label="İşlem">{{ action_names.get(a.action, a.action) }}</td>
+        <td data-label="Ayrıntı">{{ (state_names.get(a.detail, a.detail) if a.action == "advance" else a.detail) or "-" }}</td>
       </tr>
       {% endfor %}
     </tbody>

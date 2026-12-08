@@ -282,13 +282,13 @@ def test_report(auth, run_id, paths):
     assert r.status_code == 200
     assert "Teslim raporu" in r.text and "XYZ" in r.text
     assert "SPNEGO bu sistemde yok" in r.text and "Atlanan adımlar" in r.text
-    assert "İşlem kaydı" in r.text and USER in r.text and "start" in r.text
+    assert "İşlem kaydı" in r.text and USER in r.text and "Başlatıldı" in r.text
     assert "LDAPSERVER" in r.text and f'href="/runs/{run_id}/diff/ldap"' in r.text
 
 
 def test_audit_page(auth, run_id):
     r = auth.get(f"/runs/{run_id}/audit")
-    assert r.status_code == 200 and "İşlem kaydı" in r.text and "start" in r.text
+    assert r.status_code == 200 and "İşlem kaydı" in r.text and "Başlatıldı" in r.text
 
 
 def test_plan_page(auth):

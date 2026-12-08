@@ -1,0 +1,5 @@
+<div id="run-alerts"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- if advance_error %}
+  <p class="flash flash-error">{% if advance_error == locked_message %}{{ locked_message }}{% else %}İlerletme hatası: {{ advance_error }}{% endif %}</p>
+  {%- endif %}
+</div>

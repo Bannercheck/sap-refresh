@@ -1,6 +1,7 @@
 {% from "_macros.html" import when, status_badge %}
 {% set current = run_states.index(run.state) if run.state in run_states else -1 %}
-<section id="steps" class="run-steps" aria-label="Fazlar ve adımlar"{% if run.state != "DONE" %} hx-get="/runs/{{ run.id }}/steps" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{% set off = " disabled" if running else "" %}
+<section id="steps" class="run-steps" aria-label="Fazlar ve adımlar"{% if run.state != "DONE" or running %} hx-get="/runs/{{ run.id }}/steps" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <ol class="phase-strip" aria-label="Çalıştırma durumu">
     {% for st in run_states %}
     {% if loop.index0 < current %}
@@ -12,21 +13,110 @@
     {% endif %}
     {% endfor %}
   </ol>
+  <div class="run-actions">
+    {% if running %}
+    <p class="running" role="status"><svg class="icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/static/icons.svg#st-running"></use></svg> Çalışıyor: adımlar arka planda yürütülüyor; sayfa kendiliğinden güncellenir.</p>
+    {% endif %}
+    {% if run.state in advanceable %}
+    <form class="action-form" method="post" action="/runs/{{ run.id }}/advance">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit"{{ off }}>İlerle</button>
+    </form>
+    {% elif run.state == "WAIT_RESTORE" %}
+    <section class="restore-confirm" aria-labelledby="restore-heading">
+      <h2 id="restore-heading">Restore onayı</h2>
+      <p>Restore tamamlandıysa onaylayın. Onaydan sonra Post process sisteme yazar: RFC import.</p>
+      <form class="action-form" method="post" action="/runs/{{ run.id }}/confirm-restore">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <p class="field">
+          <label for="sid-confirm">Onaylamak için SID'i yazın: {{ run.sid }}</label>
+          <input id="sid-confirm" name="sid_confirm" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false"{{ off }}>
+        </p>
+        <p><button type="submit"{{ off }}>Restore tamamlandı</button></p>
+      </form>
+    </section>
+    {% endif %}
+  </div>
   {% for phase, rows in phases %}
   <section class="phase-steps" aria-labelledby="phase-{{ phase }}">
     <h2 id="phase-{{ phase }}">{{ phase_names[phase] }}</h2>
     {% if rows %}
     <ol class="step-list">
       {% for row in rows %}
+      {% set title = titles.get(row.step_id, row.step_id) %}
+      {% set key = row.step_id ~ "-" ~ row.phase %}
+      {% set base = "/runs/" ~ run.id ~ "/steps/" ~ row.step_id ~ "/" ~ row.phase %}
+      {% set m = manual.get((row.step_id, row.phase)) %}
       <li class="step step-{{ row.status }}">
         <div class="step-head">
-          <span class="step-title">{{ titles.get(row.step_id, row.step_id) }}</span>
+          <span class="step-title">{{ title }}</span>
           <code class="step-id">{{ row.step_id }}</code>
           {{ status_badge(row.status) }}
         </div>
-        {% if row.message %}<p class="step-message">{{ row.message }}</p>{% endif %}
+        {% if m %}
+        <div class="manual">
+          <h3>Talimat</h3>
+          <p class="step-message">{{ m.instructions or row.message }}</p>
+          {% for show in m.shows %}
+          <h4>Ön hazırlık kaydı: {{ show.title }}</h4>
+          {% if show.error %}
+          <p class="flash flash-warning">{{ show.error }}</p>
+          {% elif not show.tables %}
+          <p class="empty-state">Bu adımın ön hazırlık kaydı yok.</p>
+          {% endif %}
+          {% for name, t in show.tables %}
+          <table class="data-table cards">
+            <caption>{{ name }}</caption>
+            <thead><tr>{% for c in t.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+            <tbody>
+              {% for r in t.rows %}
+              <tr>{% for v in r %}<td data-label="{{ t.columns[loop.index0] }}">{{ v }}</td>{% endfor %}</tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% endfor %}
+          {% endfor %}
+        </div>
+        {% elif row.message %}<p class="step-message">{{ row.message }}</p>{% endif %}
         <p class="step-times">Başlangıç: {{ when(row.started_at) }} · Bitiş: {{ when(row.finished_at) }}</p>
         {% if row.step_id in diff_steps %}<p class="step-links"><a href="/runs/{{ run.id }}/diff/{{ row.step_id }}">Fark</a></p>{% endif %}
+        {% if row.status == "waiting" or row.status == "failed" or row.status in skippable %}
+        <div class="step-actions">
+          {% if row.status == "waiting" %}
+          <form class="action-form" method="post" action="{{ base }}/done">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <p class="field">
+              <label for="note-{{ key }}">Not (isteğe bağlı)</label>
+              <input id="note-{{ key }}" name="note" type="text" autocomplete="off"{{ off }}>
+            </p>
+            <p><button type="submit"{{ off }}>Tamamlandı<span class="visually-hidden">: {{ title }}</span></button></p>
+          </form>
+          {% endif %}
+          {% if row.status == "failed" %}
+          <form class="action-form" method="post" action="{{ base }}/retry">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit"{{ off }}>Tekrar dene<span class="visually-hidden">: {{ title }}</span></button>
+          </form>
+          {% endif %}
+          {% if row.status in skippable %}
+          {% if running %}
+          <button type="button" disabled>Atla<span class="visually-hidden">: {{ title }}</span></button>
+          {% else %}
+          <details class="skip-details">
+            <summary>Atla<span class="visually-hidden">: {{ title }}</span></summary>
+            <form class="action-form" method="post" action="{{ base }}/skip">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <p class="field">
+                <label for="reason-{{ key }}">Atlama gerekçesi</label>
+                <textarea id="reason-{{ key }}" name="reason" rows="2" required></textarea>
+              </p>
+              <p><button type="submit">Atla</button></p>
+            </form>
+          </details>
+          {% endif %}
+          {% endif %}
+        </div>
+        {% endif %}
       </li>
       {% endfor %}
     </ol>
@@ -36,3 +126,4 @@
   </section>
   {% endfor %}
 </section>
+{% if oob %}{% include "_run_alerts.html" %}{% endif %}

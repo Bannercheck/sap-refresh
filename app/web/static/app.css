@@ -26,9 +26,10 @@ a { color: #0b4fb3; }
 .logout-form { margin: 0; }
 .site-nav a, .run-nav a, .brand { display: inline-flex; align-items: center; min-height: 44px; }
 
-button, input { font: inherit; min-height: 44px; }
+button, input, select, textarea { font: inherit; min-height: 44px; }
 button { padding: .5rem 1rem; cursor: pointer; }
-input { padding: .5rem; border: 1px solid #6b6b6b; width: 100%; max-width: 24rem; }
+button:disabled { cursor: not-allowed; }
+input, select, textarea { padding: .5rem; border: 1px solid #6b6b6b; width: 100%; max-width: 24rem; }
 label { display: block; font-weight: 600; }
 
 .flash-region { margin: 0 auto; max-width: 72rem; padding: 0 1rem; }
@@ -54,6 +55,17 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 .step-message { white-space: pre-wrap; margin: .25rem 0; }
 .step-times { margin: .25rem 0; color: #4a4a4a; font-size: .9em; }
 .step-links { margin: .25rem 0; }
+
+.run-actions { margin: 1rem 0; }
+.running { display: flex; align-items: center; gap: .5rem; color: #0b4fb3; font-weight: 600; }
+.restore-confirm { padding: .75rem 1rem; border: 1px solid #8a5300; border-left-width: 6px; background: #fff4e0; }
+.restore-confirm h2 { margin-top: 0; }
+.action-form { margin: 0; }
+.action-form .field { margin: .25rem 0; }
+.step-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem 1rem; margin: .5rem 0 0; }
+.skip-details summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .5rem; cursor: pointer; }
+.manual { margin: .5rem 0; padding: .5rem 1rem; border-left: 4px solid #7a4a00; }
+.manual h3, .manual h4 { margin: .5rem 0 .25rem; }
 
 .badge { display: inline-flex; align-items: center; gap: .25rem; padding: 0 .5rem; border: 1px solid currentColor; }
 .icon { width: 1em; height: 1em; flex: none; }

@@ -24,6 +24,24 @@
 <p class="empty-state">Henüz çalıştırma yok.</p>
 {% endif %}
 
+<section class="start-run" aria-labelledby="start-heading">
+  <h2 id="start-heading">Yeni çalıştırma</h2>
+  {% if sids %}
+  <form class="start-form" method="post" action="/runs">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p class="field">
+      <label for="start-sid">Sistem (SID)</label>
+      <select id="start-sid" name="sid" required>
+        {% for sid in sids %}<option value="{{ sid }}">{{ sid }}</option>{% endfor %}
+      </select>
+    </p>
+    <p><button type="submit">Başlat</button></p>
+  </form>
+  {% else %}
+  <p class="empty-state">Envanterde sistem yok; çalıştırma başlatılamaz.</p>
+  {% endif %}
+</section>
+
 <section class="systems" aria-labelledby="systems-heading">
   <h2 id="systems-heading">Sistemler</h2>
   {% if sids %}

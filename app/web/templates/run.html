@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block alerts %}{% include "_run_alerts.html" %}{% endblock %}
 {% block content %}
 <h1>Çalıştırma {{ run.id }} <span class="run-sid">({{ run.sid }})</span></h1>
 <nav class="run-nav" aria-label="Çalıştırma sayfaları">
