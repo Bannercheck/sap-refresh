@@ -16,6 +16,7 @@ TYPES = ("snapshot", "export", "import", "manual", "check")
 
 ID_RE = re.compile(r"^[a-z0-9_]+$")
 NAME_RE = re.compile(r"^[A-Z0-9_/]+$")
+FILE_NAME_RE = re.compile(r"^[a-z0-9_]+$")   # export/import dosya adı
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,93 @@ def _check_tables(tables, step_id: str) -> None:
             raise CatalogError(f"{step_id}: tablo metin ya da eşleme olmalı: {t!r}")
 
 
+def _table_name(t) -> str:
+    return t if isinstance(t, str) else t["name"]
+
+
+def _nonempty_str(params: dict, key: str, step_id: str) -> None:
+    value = params.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise CatalogError(f"{step_id}: params.{key} boş olmayan bir metin olmalı")
+
+
+def _check_nonempty_tables(params: dict, step_id: str) -> None:
+    tables = params.get("tables")
+    if not isinstance(tables, list) or not tables:
+        raise CatalogError(f"{step_id}: params.tables boş olmayan bir liste olmalı")
+
+
+def _check_file_name(params: dict, step_id: str) -> None:
+    name = params.get("name")
+    if not isinstance(name, str) or not FILE_NAME_RE.fullmatch(name):
+        raise CatalogError(f"{step_id}: params.name geçersiz {name!r} (izin verilen: a-z 0-9 _)")
+
+
+def _check_snapshot(step_id: str, phases: list, params: dict) -> None:
+    _check_nonempty_tables(params, step_id)
+    order = [PHASES.index(ph) for ph in phases]
+    if len(phases) > 2 or order != sorted(set(order)):
+        raise CatalogError(
+            f"{step_id}: snapshot phases 1 ya da 2 farklı fazdan oluşmalı ve "
+            f"{', '.join(PHASES)} sırasında olmalı: {phases!r}"
+        )
+    seen: dict[str, str] = {}
+    for t in params["tables"]:
+        name = _table_name(t)
+        file_name = name.replace("/", "_")
+        if file_name in seen:
+            raise CatalogError(
+                f"{step_id}: {seen[file_name]} ve {name} aynı dosya adına düşüyor ({file_name})"
+            )
+        seen[file_name] = name
+
+
+def _check_check(step_id: str, params: dict) -> None:
+    _nonempty_str(params, "command", step_id)
+    if "expect_exit" in params:
+        value = params["expect_exit"]
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise CatalogError(f"{step_id}: params.expect_exit tam sayı olmalı: {value!r}")
+    if params.get("expect_regex") is not None:
+        value = params["expect_regex"]
+        if not isinstance(value, str):
+            raise CatalogError(f"{step_id}: params.expect_regex metin olmalı: {value!r}")
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise CatalogError(f"{step_id}: params.expect_regex derlenemiyor: {exc}") from exc
+
+
+def _check_type_params(step_id: str, type_: str, phases: list, params: dict) -> None:
+    if type_ == "snapshot":
+        _check_snapshot(step_id, phases, params)
+    elif type_ == "export":
+        _check_nonempty_tables(params, step_id)
+        _check_file_name(params, step_id)
+    elif type_ == "import":
+        _check_file_name(params, step_id)
+    elif type_ == "manual":
+        _nonempty_str(params, "instructions", step_id)
+    elif type_ == "check":
+        _check_check(step_id, params)
+
+
+def _check_imports(steps: list[StepDef]) -> None:
+    """Her import adımından önceki bir fazda aynı adlı bir export adımı olmalı."""
+    def first(step: StepDef) -> int:
+        return min(PHASES.index(ph) for ph in step.phases)
+
+    for imp in (s for s in steps if s.type == "import"):
+        if not any(
+            exp.type == "export" and exp.params["name"] == imp.params["name"]
+            and first(exp) < first(imp)
+            for exp in steps
+        ):
+            raise CatalogError(
+                f"{imp.id}: '{imp.params['name']}' adlı export adımı daha önceki bir fazda yok"
+            )
+
+
 def _parse_step(raw, source: Path) -> StepDef:
     if not isinstance(raw, dict):
         raise CatalogError(f"{source.name}: adım bir eşleme olmalı: {raw!r}")
@@ -76,6 +164,7 @@ def _parse_step(raw, source: Path) -> StepDef:
         raise CatalogError(f"{step_id}: params bir eşleme olmalı")
     if "tables" in params:
         _check_tables(params["tables"], step_id)
+    _check_type_params(step_id, raw["type"], phases, params)
     return StepDef(
         id=step_id,
         title=str(raw["title"]),
@@ -101,4 +190,5 @@ def load_catalog(directory: Path) -> list[StepDef]:
                 raise CatalogError(f"Yinelenen adım id: {step.id}")
             seen.add(step.id)
             steps.append(step)
+    _check_imports(steps)
     return steps
