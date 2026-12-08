@@ -140,6 +140,9 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
                 print(f"{phase:<6} {step_id:<20} (komut yok: elle yapılacak)")
             for command in commands:
                 print(f"{phase:<6} {step_id:<20} {command}")
+        for step in catalog:
+            if not step.enabled:
+                print(f"kapalı  {step.id}  {step.title}")
         return 0
 
     data.mkdir(parents=True, exist_ok=True)

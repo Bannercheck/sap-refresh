@@ -21,6 +21,12 @@ Gerçek envanter dosyaları (`inventory/*.yaml`) `.gitignore` ile depo dışınd
 
 Adım kataloğu `steps/*.yaml` dosyalarındadır; dosyalar ad sırasıyla, adımlar dosya içindeki sırayla çalışır. `# Faz 0'da doğrulanacak` yorumlu tablolar pilot sistemde henüz doğrulanmamıştır.
 
+### Katalog alanları: `enabled`, `capture`, `show`
+
+- **`enabled`** (isteğe bağlı, `true`/`false`, varsayılan `true`): `enabled: false` olan adım katalogda doğrulanır ama çalıştırmaya girmez; `start`, `advance` ve `plan` onu içermez. `plan`, komut dökümünden sonra kapalı adımları `kapalı  <id>  <başlık>` satırlarıyla listeler. Açık bir `import` adımı, aynı `name` ile açık bir `export` adımı ister. Faz 0'da doğrulanacak yeni adımlar (`cors_parametre`, `strustsso2_*`) kapalı gelir.
+- **`capture`** adım türü: `params.command` komutunu çalıştırır, stdout'u satır satır kaydeder (`check` ile aynı yer tutucular: `{sid} {instance_no} {schema} {client} {hdb_key}`). Fazları `snapshot` gibidir (1–2 faz, sırada); ikinci fazda öncesiyle karşılaştırılır, `expect_no_diff: true` ise fark adımı `failed` yapar. Kayıtlar snapshot düzenindedir (`OUTPUT` tablosu, `LINE` kolonu); fark `diff RUN STEP` ile görülür. Komut başarısızsa mesaja yalnızca stderr girer.
+- **`show`** (yalnızca `manual`, isteğe bağlı): elle yapılacak adımda gösterilecek `snapshot` ya da `capture` adımlarının id listesi, ör. `show: [httpurlloc]`.
+
 ## Komutlar
 
 ```

@@ -414,3 +414,31 @@ def test_lock_is_per_run(tmp_path):
     holder["r1"] = eng1.start()
     holder["r2"] = eng1.start()
     assert eng1.advance(holder["r1"]) == "WAIT_RESTORE"
+
+
+# --- enabled: kapalı adımlar çalıştırmaya girmez ---
+
+DISABLED_CATALOG = [
+    CATALOG[0],
+    StepDef(id="k", title="k", type="manual", phases=("pre", "post"), params={}, enabled=False),
+    *CATALOG[1:],
+]
+
+
+def test_disabled_step_gets_no_rows(tmp_path):
+    eng = make_engine(tmp_path, all_handlers(FakeHandler([])), catalog=DISABLED_CATALOG)
+    rid = eng.start()
+    assert [(r.step_id, r.phase) for r in eng.store.steps(rid)] == ORDER
+
+
+def test_disabled_step_not_in_plan(tmp_path):
+    eng = make_engine(tmp_path, all_handlers(FakeHandler([])), catalog=DISABLED_CATALOG)
+    assert [(s, p) for s, p, _ in eng.plan()] == ORDER
+
+
+def test_disabled_step_never_runs(tmp_path):
+    log = []
+    eng = make_engine(tmp_path, all_handlers(FakeHandler(log)), catalog=DISABLED_CATALOG)
+    rid = eng.start()
+    eng.advance(rid)
+    assert all(step_id != "k" for step_id, _ in log)

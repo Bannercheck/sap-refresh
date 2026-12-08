@@ -39,8 +39,8 @@ class Engine:
     # --- yardımcılar ---
 
     def _ordered(self) -> list[tuple[StepDef, str]]:
-        """Tüm pre, sonra post, sonra check; faz içinde katalog sırası."""
-        return [(s, ph) for ph in PHASES for s in self.catalog if ph in s.phases]
+        """Açık adımlar: tüm pre, sonra post, sonra check; faz içinde katalog sırası."""
+        return [(s, ph) for ph in PHASES for s in self.catalog if s.enabled and ph in s.phases]
 
     def _handler(self, step: StepDef) -> Handler:
         try:

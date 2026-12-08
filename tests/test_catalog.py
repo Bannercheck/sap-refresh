@@ -43,7 +43,7 @@ steps:
 
 def test_constants():
     assert PHASES == ("pre", "post", "check")
-    assert TYPES == ("snapshot", "export", "import", "manual", "check")
+    assert TYPES == ("snapshot", "export", "import", "manual", "check", "capture")
 
 
 def test_loads_files_in_name_order_and_in_file_order(tmp_path):
@@ -279,3 +279,112 @@ def test_check_valid_params_load(tmp_path):
     step = load_one(tmp_path, "check", ["pre"],
                     {"command": "sapcontrol", "expect_exit": 3, "expect_regex": "GREEN|YELLOW"})[0]
     assert step.params["expect_exit"] == 3
+
+
+# --- enabled, capture, show ---
+
+def test_enabled_defaults_true_and_false_step_is_loaded(tmp_path):
+    write(tmp_path, "x.yaml", yaml_dump([
+        {"id": "acik", "title": "A", "type": "manual", "phases": ["pre"],
+         "params": {"instructions": "x"}},
+        {"id": "kapali", "title": "K", "type": "manual", "phases": ["pre"], "enabled": False,
+         "params": {"instructions": "x"}},
+    ]))
+    steps = load_catalog(tmp_path)
+    assert [(s.id, s.enabled) for s in steps] == [("acik", True), ("kapali", False)]
+    assert steps[1].enabled is False
+
+
+@pytest.mark.parametrize("value", ["hayır", "false", 0, 1, None, []])
+def test_enabled_must_be_bool(tmp_path, value):
+    write(tmp_path, "x.yaml", yaml_dump([
+        {"id": "s1", "title": "T", "type": "manual", "phases": ["pre"], "enabled": value,
+         "params": {"instructions": "x"}},
+    ]))
+    with pytest.raises(CatalogError, match="enabled"):
+        load_catalog(tmp_path)
+
+
+def test_disabled_step_is_still_validated(tmp_path):
+    write(tmp_path, "x.yaml", yaml_dump([
+        {"id": "s1", "title": "T", "type": "manual", "phases": ["pre"], "enabled": False,
+         "params": {}},
+    ]))
+    with pytest.raises(CatalogError, match="instructions"):
+        load_catalog(tmp_path)
+
+
+def _exp_imp_enabled(exp_enabled, imp_enabled):
+    return yaml_dump([
+        {"id": "exp", "title": "E", "type": "export", "phases": ["pre"], "enabled": exp_enabled,
+         "params": {"name": "rfc", "tables": ["RFCDES"]}},
+        {"id": "imp", "title": "I", "type": "import", "phases": ["post"], "enabled": imp_enabled,
+         "params": {"name": "rfc"}},
+    ])
+
+
+def test_enabled_import_with_disabled_export_rejected(tmp_path):
+    write(tmp_path, "x.yaml", _exp_imp_enabled(False, True))
+    with pytest.raises(CatalogError, match="imp"):
+        load_catalog(tmp_path)
+
+
+@pytest.mark.parametrize("exp_enabled", [True, False])
+def test_disabled_import_loads(tmp_path, exp_enabled):
+    write(tmp_path, "x.yaml", _exp_imp_enabled(exp_enabled, False))
+    assert len(load_catalog(tmp_path)) == 2
+
+
+@pytest.mark.parametrize("params", [{}, {"command": ""}, {"command": "  "}, {"command": 7}])
+def test_capture_requires_command(tmp_path, params):
+    with pytest.raises(CatalogError, match="command"):
+        load_one(tmp_path, "capture", ["pre", "post"], params)
+
+
+@pytest.mark.parametrize("phases", [["pre", "post", "check"], ["post", "pre"], ["pre", "pre"]])
+def test_capture_phases_like_snapshot(tmp_path, phases):
+    with pytest.raises(CatalogError, match="phases"):
+        load_one(tmp_path, "capture", phases, {"command": "echo"})
+
+
+@pytest.mark.parametrize("phases", [["pre"], ["pre", "check"], ["post", "check"]])
+def test_capture_valid_phases_load(tmp_path, phases):
+    step = load_one(tmp_path, "capture", phases, {"command": "echo {sid}", "expect_no_diff": True})[0]
+    assert step.type == "capture" and step.phases == tuple(phases)
+
+
+def _with_show(show, target_type="snapshot"):
+    target_params = ({"tables": ["USR02"]} if target_type == "snapshot"
+                     else {"command": "echo"} if target_type == "capture"
+                     else {"instructions": "x"})
+    return yaml_dump([
+        {"id": "hedef", "title": "H", "type": target_type, "phases": ["pre"],
+         "params": target_params},
+        {"id": "elle", "title": "E", "type": "manual", "phases": ["post"],
+         "params": {"instructions": "x", "show": show}},
+    ])
+
+
+@pytest.mark.parametrize("target_type", ["snapshot", "capture"])
+def test_manual_show_valid_loads(tmp_path, target_type):
+    write(tmp_path, "x.yaml", _with_show(["hedef"], target_type))
+    assert load_catalog(tmp_path)[1].params["show"] == ["hedef"]
+
+
+def test_manual_show_unknown_id_rejected(tmp_path):
+    write(tmp_path, "x.yaml", _with_show(["yok"]))
+    with pytest.raises(CatalogError, match="yok"):
+        load_catalog(tmp_path)
+
+
+def test_manual_show_manual_target_rejected(tmp_path):
+    write(tmp_path, "x.yaml", _with_show(["hedef"], "manual"))
+    with pytest.raises(CatalogError, match="hedef"):
+        load_catalog(tmp_path)
+
+
+@pytest.mark.parametrize("show", ["hedef", 5, [5], None])
+def test_manual_show_must_be_list_of_ids(tmp_path, show):
+    write(tmp_path, "x.yaml", _with_show(show))
+    with pytest.raises(CatalogError, match="show"):
+        load_catalog(tmp_path)

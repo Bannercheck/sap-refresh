@@ -6,3 +6,4 @@ steps:
     phases: [check]
     params:
       instructions: SM59 işlem kodunda C4Q, C4R, C4S ve B4Q bağlantılarının bağlantı testini çalıştırın.
+      show: [rfc_tablolari]

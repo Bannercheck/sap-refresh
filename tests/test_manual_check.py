@@ -3,6 +3,7 @@ from app.engine.handler import Ctx
 from app.engine.inventory import System
 from app.engine.runner import CommandResult, FakeRunner
 from app.steps import HANDLERS
+from app.steps.capture import CaptureHandler
 from app.steps.check import CheckHandler
 from app.steps.manual import ManualHandler
 from app.steps.r3trans import ExportHandler, ImportHandler
@@ -128,10 +129,11 @@ def test_check_missing_command_fails():
 
 # --- registry ---
 
-def test_handlers_registry_has_all_five_types():
-    assert set(HANDLERS) == {"snapshot", "export", "import", "manual", "check"}
+def test_handlers_registry_has_all_six_types():
+    assert set(HANDLERS) == {"snapshot", "export", "import", "manual", "check", "capture"}
     assert isinstance(HANDLERS["snapshot"], SnapshotHandler)
     assert isinstance(HANDLERS["export"], ExportHandler)
     assert isinstance(HANDLERS["import"], ImportHandler)
     assert isinstance(HANDLERS["manual"], ManualHandler)
     assert isinstance(HANDLERS["check"], CheckHandler)
+    assert isinstance(HANDLERS["capture"], CaptureHandler)

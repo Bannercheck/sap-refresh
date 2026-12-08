@@ -84,6 +84,16 @@ steps:
       tables:
         - {name: DBCON, keys: [CON_NAME], mask: [PASSWORD]}
 
+  # Faz 0'da doğrulanacak: parametre adı kullanıcıdan bekleniyor (PARAMETRE_ADI yerine yazılacak).
+  - id: cors_parametre
+    title: CORS parametresi
+    type: capture
+    phases: [pre, check]
+    enabled: false
+    params:
+      expect_no_diff: true
+      command: "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL PARAMETRE_ADI"
+
   - id: rfc_tablolari
     title: RFC tabloları (import sonrası öncesiyle aynı mı)
     type: snapshot
@@ -127,6 +137,25 @@ steps:
     phases: [pre]
     params:
       instructions: STRUSTSSO2 işlem kodunda sertifika listesini kaydedin.
+
+  # Faz 0'da doğrulanacak: STRUSTSSO2 tabloları ve R3trans ile dışa alma.
+  - id: strustsso2_tablolari
+    title: STRUSTSSO2 tabloları (import sonrası öncesiyle aynı mı)
+    type: snapshot
+    phases: [pre, check]
+    enabled: false
+    params:
+      expect_no_diff: true
+      tables: [SSF_PSE_H, SSF_PSE_D, TWPSSO2ACL, SNCSYSACL]
+
+  - id: strustsso2_export
+    title: STRUSTSSO2 tablolarını dışa al (R3trans)
+    type: export
+    phases: [pre]
+    enabled: false
+    params:
+      name: strustsso2
+      tables: [SSF_PSE_H, SSF_PSE_D, TWPSSO2ACL, SNCSYSACL]
 
   - id: saml2_export
     title: SAML2 dışa alma

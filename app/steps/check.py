@@ -7,14 +7,16 @@ from app.engine.handler import Ctx, StepResult
 STDOUT_LIMIT = 500
 
 
-class _StepFailed(Exception):
+class CommandTemplateError(Exception):
     pass
 
 
-def _command(ctx: Ctx) -> str:
+def render_command(ctx: Ctx) -> str:
+    """params.command şablonunu sistem değerleriyle doldurur ({sid} {instance_no} {schema}
+    {client} {hdb_key}); check ve capture adımları kullanır."""
     template = ctx.step.params.get("command")
     if not isinstance(template, str) or not template.strip():
-        raise _StepFailed("check adımında 'command' eksik")
+        raise CommandTemplateError(f"{ctx.step.type} adımında 'command' eksik")
     s = ctx.system
     try:
         return template.format(
@@ -22,9 +24,9 @@ def _command(ctx: Ctx) -> str:
             client=s.client, hdb_key=s.hdb_key,
         )
     except KeyError as exc:
-        raise _StepFailed(f"komutta bilinmeyen yer tutucu: {{{exc.args[0]}}}") from exc
+        raise CommandTemplateError(f"komutta bilinmeyen yer tutucu: {{{exc.args[0]}}}") from exc
     except (IndexError, ValueError, AttributeError) as exc:
-        raise _StepFailed(f"komut şablonu geçersiz: {exc}") from exc
+        raise CommandTemplateError(f"komut şablonu geçersiz: {exc}") from exc
 
 
 class CheckHandler:
@@ -32,14 +34,14 @@ class CheckHandler:
 
     def commands(self, ctx: Ctx) -> list[str]:
         try:
-            return [_command(ctx)]
-        except _StepFailed:
+            return [render_command(ctx)]
+        except CommandTemplateError:
             return []
 
     def run(self, ctx: Ctx) -> StepResult:
         try:
-            command = _command(ctx)
-        except _StepFailed as exc:
+            command = render_command(ctx)
+        except CommandTemplateError as exc:
             return StepResult("failed", str(exc))
         params = ctx.step.params
         expect_exit = params.get("expect_exit", 0)

@@ -12,7 +12,8 @@ class CatalogError(Exception):
 
 
 PHASES = ("pre", "post", "check")
-TYPES = ("snapshot", "export", "import", "manual", "check")
+TYPES = ("snapshot", "export", "import", "manual", "check", "capture")
+SHOWABLE_TYPES = ("snapshot", "capture")   # manual params.show yalnızca bunları gösterir
 
 ID_RE = re.compile(r"^[a-z0-9_]+$")
 NAME_RE = re.compile(r"^[A-Z0-9_/]+$")
@@ -26,6 +27,7 @@ class StepDef:
     type: str
     phases: tuple[str, ...]
     params: dict
+    enabled: bool = True
 
 
 def _check_name(name, where: str) -> None:
@@ -75,14 +77,19 @@ def _check_file_name(params: dict, step_id: str) -> None:
         raise CatalogError(f"{step_id}: params.name geçersiz {name!r} (izin verilen: a-z 0-9 _)")
 
 
-def _check_snapshot(step_id: str, phases: list, params: dict) -> None:
-    _check_nonempty_tables(params, step_id)
+def _check_before_after_phases(step_id: str, type_: str, phases: list) -> None:
+    """snapshot ve capture: 1 ya da 2 farklı faz, sırada (öncesi, sonrası)."""
     order = [PHASES.index(ph) for ph in phases]
     if len(phases) > 2 or order != sorted(set(order)):
         raise CatalogError(
-            f"{step_id}: snapshot phases 1 ya da 2 farklı fazdan oluşmalı ve "
+            f"{step_id}: {type_} phases 1 ya da 2 farklı fazdan oluşmalı ve "
             f"{', '.join(PHASES)} sırasında olmalı: {phases!r}"
         )
+
+
+def _check_snapshot(step_id: str, phases: list, params: dict) -> None:
+    _check_nonempty_tables(params, step_id)
+    _check_before_after_phases(step_id, "snapshot", phases)
     seen: dict[str, str] = {}
     for t in params["tables"]:
         name = _table_name(t)
@@ -122,22 +129,43 @@ def _check_type_params(step_id: str, type_: str, phases: list, params: dict) -> 
         _nonempty_str(params, "instructions", step_id)
     elif type_ == "check":
         _check_check(step_id, params)
+    elif type_ == "capture":
+        _nonempty_str(params, "command", step_id)
+        _check_before_after_phases(step_id, "capture", phases)
 
 
 def _check_imports(steps: list[StepDef]) -> None:
-    """Her import adımından önceki bir fazda aynı adlı bir export adımı olmalı."""
+    """Her açık import adımından önceki bir fazda aynı adlı açık bir export adımı olmalı."""
     def first(step: StepDef) -> int:
         return min(PHASES.index(ph) for ph in step.phases)
 
-    for imp in (s for s in steps if s.type == "import"):
+    for imp in (s for s in steps if s.type == "import" and s.enabled):
         if not any(
-            exp.type == "export" and exp.params["name"] == imp.params["name"]
+            exp.type == "export" and exp.enabled and exp.params["name"] == imp.params["name"]
             and first(exp) < first(imp)
             for exp in steps
         ):
             raise CatalogError(
-                f"{imp.id}: '{imp.params['name']}' adlı export adımı daha önceki bir fazda yok"
+                f"{imp.id}: '{imp.params['name']}' adlı açık export adımı daha önceki bir fazda yok"
             )
+
+
+def _check_show(steps: list[StepDef]) -> None:
+    """manual params.show: katalogdaki snapshot ya da capture adımlarının id listesi."""
+    by_id = {s.id: s for s in steps}
+    for step in (s for s in steps if s.type == "manual" and "show" in s.params):
+        show = step.params["show"]
+        if not isinstance(show, list):
+            raise CatalogError(f"{step.id}: params.show adım id listesi olmalı")
+        for ref in show:
+            target = by_id.get(ref) if isinstance(ref, str) else None
+            if target is None:
+                raise CatalogError(f"{step.id}: params.show katalogda olmayan adım: {ref!r}")
+            if target.type not in SHOWABLE_TYPES:
+                raise CatalogError(
+                    f"{step.id}: params.show yalnızca {' ya da '.join(SHOWABLE_TYPES)} "
+                    f"adımı gösterir: {ref} ({target.type})"
+                )
 
 
 def _parse_step(raw, source: Path) -> StepDef:
@@ -157,6 +185,9 @@ def _parse_step(raw, source: Path) -> StepDef:
     for ph in phases:
         if ph not in PHASES:
             raise CatalogError(f"{step_id}: bilinmeyen phase {ph!r}")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise CatalogError(f"{step_id}: enabled true ya da false olmalı: {enabled!r}")
     params = raw["params"]
     if params is None:
         params = {}
@@ -171,6 +202,7 @@ def _parse_step(raw, source: Path) -> StepDef:
         type=raw["type"],
         phases=tuple(phases),
         params=params,
+        enabled=enabled,
     )
 
 
@@ -191,4 +223,5 @@ def load_catalog(directory: Path) -> list[StepDef]:
             seen.add(step.id)
             steps.append(step)
     _check_imports(steps)
+    _check_show(steps)
     return steps
