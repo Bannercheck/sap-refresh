@@ -88,11 +88,11 @@ class StepDef:
 def load_catalog(directory: Path) -> list[StepDef]
 ```
 
-- [ ] **Step 1: Başarısız testler.** `test_inventory.py`: geçerli YAML → alanlar eşleşir, `instance_no` ve `client` string kalır (`"00"`, `"100"`); eksik alan → `InventoryError` mesajında alan adı; `sid` `forbidden_sids` içindeyse → `InventoryError`; `sid` `^[A-Z][A-Z0-9]{2}$` değilse → `InventoryError`. `test_catalog.py`: dizindeki `*.yaml` dosyaları ad sırasıyla, dosya içi sırayla yüklenir; yinelenen `id` → `CatalogError`; bilinmeyen `type`/`phase` → `CatalogError`; `params.tables[].name`, `keys`, `mask` değerlerinden biri `^[A-Z0-9_/]+$` dışındaysa → `CatalogError`; `id` `^[a-z0-9_]+$` değilse → `CatalogError`.
-- [ ] **Step 2:** `python -m pytest -q` → FAIL (modül yok).
-- [ ] **Step 3: Uygula.** `pyproject.toml`: proje adı `sap-refresh`, `requires-python >=3.12`, bağımlılıklar `pyyaml`, `asyncssh`; dev: `pytest`. Katalog dosya biçimi: en üstte `steps:` listesi; her öğe `id, title, type, phases, params`. `phases` verilmezse hata.
-- [ ] **Step 4:** `python -m pytest -q` → PASS.
-- [ ] **Step 5:** Commit `feat: envanter ve adım kataloğu`.
+- [x] **Step 1: Başarısız testler.** `test_inventory.py`: geçerli YAML → alanlar eşleşir, `instance_no` ve `client` string kalır (`"00"`, `"100"`); eksik alan → `InventoryError` mesajında alan adı; `sid` `forbidden_sids` içindeyse → `InventoryError`; `sid` `^[A-Z][A-Z0-9]{2}$` değilse → `InventoryError`. `test_catalog.py`: dizindeki `*.yaml` dosyaları ad sırasıyla, dosya içi sırayla yüklenir; yinelenen `id` → `CatalogError`; bilinmeyen `type`/`phase` → `CatalogError`; `params.tables[].name`, `keys`, `mask` değerlerinden biri `^[A-Z0-9_/]+$` dışındaysa → `CatalogError`; `id` `^[a-z0-9_]+$` değilse → `CatalogError`.
+- [x] **Step 2:** `python -m pytest -q` → FAIL (modül yok).
+- [x] **Step 3: Uygula.** `pyproject.toml`: proje adı `sap-refresh`, `requires-python >=3.12`, bağımlılıklar `pyyaml`, `asyncssh`; dev: `pytest`. Katalog dosya biçimi: en üstte `steps:` listesi; her öğe `id, title, type, phases, params`. `phases` verilmezse hata.
+- [x] **Step 4:** `python -m pytest -q` → PASS.
+- [x] **Step 5:** Commit `feat: envanter ve adım kataloğu`.
 
 ### Task 2: Runner ve SID koruması
 
@@ -119,11 +119,11 @@ SID_COMMAND = "echo $SAPSYSTEMNAME"
 def verify_sid(system: System, runner: Runner) -> None
 ```
 
-- [ ] **Step 1: Başarısız testler.** `FakeRunner` çağrıları `calls`'a yazar ve responder sonucunu döner. `verify_sid`: stdout `"C4Q\n"` ve `system.sid == "C4Q"` → hata yok; stdout `"C4P\n"` → `SidMismatch`, mesajda her iki SID; exit_code ≠ 0 → `SidMismatch`; stdout boş → `SidMismatch`; dönen SID `forbidden_sids` içindeyse → `SidMismatch`.
-- [ ] **Step 2:** FAIL doğrula.
-- [ ] **Step 3: Uygula.** `SSHRunner.run`: her çağrıda `asyncio.run` ile bağlan, komutu `bash -lc <shlex.quote(command)>` olarak çalıştır (sidadm ortam değişkenleri için), `known_hosts` denetimi açık kalır. `SSHRunner` için birim testi yazılmaz; Faz 0'da gerçek sistemde doğrulanır.
-- [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: runner ve SID koruması`.
+- [x] **Step 1: Başarısız testler.** `FakeRunner` çağrıları `calls`'a yazar ve responder sonucunu döner. `verify_sid`: stdout `"C4Q\n"` ve `system.sid == "C4Q"` → hata yok; stdout `"C4P\n"` → `SidMismatch`, mesajda her iki SID; exit_code ≠ 0 → `SidMismatch`; stdout boş → `SidMismatch`; dönen SID `forbidden_sids` içindeyse → `SidMismatch`.
+- [x] **Step 2:** FAIL doğrula.
+- [x] **Step 3: Uygula.** `SSHRunner.run`: her çağrıda `asyncio.run` ile bağlan, komutu `bash -lc <shlex.quote(command)>` olarak çalıştır (sidadm ortam değişkenleri için), `known_hosts` denetimi açık kalır. `SSHRunner` için birim testi yazılmaz; Faz 0'da gerçek sistemde doğrulanır.
+- [x] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: runner ve SID koruması`.
 
 ### Task 3: Store (SQLite)
 
@@ -150,9 +150,9 @@ class Store:
     def set_step(self, run_id: int, step_id: str, phase: str, status: str, message: str = "") -> None
 ```
 
-- [ ] **Step 1: Başarısız testler.** Oluştur-oku döngüsü; `set_step` `running`'de `started_at`, `ok/failed/skipped/waiting`'de `finished_at` doldurur; geçersiz state/status → `ValueError`; aynı dosya yeniden açılınca veriler durur (kalıcılık); olmayan adımda `set_step` → `KeyError`.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula (zamanlar UTC ISO 8601). - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: çalıştırma durumu deposu`.
+- [x] **Step 1: Başarısız testler.** Oluştur-oku döngüsü; `set_step` `running`'de `started_at`, `ok/failed/skipped/waiting`'de `finished_at` doldurur; geçersiz state/status → `ValueError`; aynı dosya yeniden açılınca veriler durur (kalıcılık); olmayan adımda `set_step` → `KeyError`.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula (zamanlar UTC ISO 8601). - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: çalıştırma durumu deposu`.
 
 ### Task 4: Motor
 
@@ -199,9 +199,9 @@ Davranış kuralları:
 - `retry`: yalnızca `failed` → `pending`. `skip`: `failed`/`waiting`/`pending` → `skipped`; `reason` boşsa `EngineError`.
 - `plan`: `start` ile aynı sırada her adım için `handler.commands(ctx)`; runner çağrılmaz.
 
-- [ ] **Step 1: Başarısız testler** (sahte handler'larla): mutlu yol `PRE→WAIT_RESTORE→POST→CHECK→DONE` ve adım çalışma sırası; `failed` adımda durma, `retry` sonrası devam; `waiting` adımda durma, `confirm_manual` sonrası devam; Review Focus 3 (`running` kalan adım `failed` "yarıda kesildi" olur ve handler yeniden çağrılmaz); Review Focus 4 (`PRE`'de `failed` varken `confirm_restore` → `EngineError`; `WAIT_RESTORE`'da `advance` hiçbir handler çağırmaz); `writes=True` + yanlış SID → `failed`, handler çağrılmadı; handler istisnası → `failed`; `skip` boş gerekçe → `EngineError`; `plan` runner'ı hiç çağırmaz (`FakeRunner.calls == []`); yeni `Engine` nesnesiyle aynı `Store` üzerinden devam edilebilir (kaldığı yerden devam).
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: çalıştırma motoru`.
+- [x] **Step 1: Başarısız testler** (sahte handler'larla): mutlu yol `PRE→WAIT_RESTORE→POST→CHECK→DONE` ve adım çalışma sırası; `failed` adımda durma, `retry` sonrası devam; `waiting` adımda durma, `confirm_manual` sonrası devam; Review Focus 3 (`running` kalan adım `failed` "yarıda kesildi" olur ve handler yeniden çağrılmaz); Review Focus 4 (`PRE`'de `failed` varken `confirm_restore` → `EngineError`; `WAIT_RESTORE`'da `advance` hiçbir handler çağırmaz); `writes=True` + yanlış SID → `failed`, handler çağrılmadı; handler istisnası → `failed`; `skip` boş gerekçe → `EngineError`; `plan` runner'ı hiç çağırmaz (`FakeRunner.calls == []`); yeni `Engine` nesnesiyle aynı `Store` üzerinden devam edilebilir (kaldığı yerden devam).
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: çalıştırma motoru`.
 
 ### Task 5: hdbsql okuma, fark ve snapshot
 
@@ -236,9 +236,9 @@ Kararlar:
 - Tablo adındaki `/` dosya adında `_` olur.
 - Sonrası fazında `pre` dosyası yoksa `failed` ("ön hazırlık kaydı yok").
 
-- [ ] **Step 1: Başarısız testler.** `parse_rows`: Review Focus 2 (`"a,b"`, `"de ""ki"""`, tırnak içinde satır sonu); yalnızca başlık satırı → boş satır listesi; `NULL` değeri `?` olarak gelir, olduğu gibi saklanır. `mask_rows`: değer `sha256:` + 12 hex olur, aynı girdi aynı çıktıyı verir, ham değer çıktıda yoktur. `diff_tables`: added/removed/changed; boş-boş → `is_empty`; boş pre + dolu post → hepsi `added`. `SnapshotHandler`: pre ve post dosyaları ve `diff.json`; Review Focus 1 (exit_code 1, stderr `"invalid table name"` → `failed`, mesajda tablo adı); Review Focus 5 (`mask: [PASWORD]` tabloda yok → `failed`, pre dosyası yazılmamış); `expect_no_diff` + fark → `failed`; `commands()` runner çağırmadan komut listesini döner.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: snapshot ve fark`.
+- [x] **Step 1: Başarısız testler.** `parse_rows`: Review Focus 2 (`"a,b"`, `"de ""ki"""`, tırnak içinde satır sonu); yalnızca başlık satırı → boş satır listesi; `NULL` değeri `?` olarak gelir, olduğu gibi saklanır. `mask_rows`: değer `sha256:` + 12 hex olur, aynı girdi aynı çıktıyı verir, ham değer çıktıda yoktur. `diff_tables`: added/removed/changed; boş-boş → `is_empty`; boş pre + dolu post → hepsi `added`. `SnapshotHandler`: pre ve post dosyaları ve `diff.json`; Review Focus 1 (exit_code 1, stderr `"invalid table name"` → `failed`, mesajda tablo adı); Review Focus 5 (`mask: [PASWORD]` tabloda yok → `failed`, pre dosyası yazılmamış); `expect_no_diff` + fark → `failed`; `commands()` runner çağırmadan komut listesini döner.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: snapshot ve fark`.
 
 ### Task 6: R3trans export / import
 
@@ -254,9 +254,9 @@ Kararlar:
 - Import önce `test -s <dat>` çalıştırır; başarısızsa R3trans çağrılmaz, `failed` ("export dosyası yok").
 - Bu sözdizimi ve import'un eski satırları silip silmediği Faz 0'da doğrulanacak; doğrulama kontrol fazındaki `expect_no_diff` snapshot'ı ile de yakalanır.
 
-- [ ] **Step 1: Başarısız testler.** Export: `FakeRunner.calls` sırası ve kontrol dosyası içeriği birebir (12 tablo); rc 0 → `ok`; rc 4 → `ok` + uyarı mesajı; rc 8 → `failed` ve log kuyruğu mesajda. Import: dat yok → `failed`, `R3trans` çağrısı yok; rc 0 → `ok`; `ImportHandler.writes is True`, `ExportHandler.writes is False`; `commands()` runner çağırmaz.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: R3trans export ve import`.
+- [x] **Step 1: Başarısız testler.** Export: `FakeRunner.calls` sırası ve kontrol dosyası içeriği birebir (12 tablo); rc 0 → `ok`; rc 4 → `ok` + uyarı mesajı; rc 8 → `failed` ve log kuyruğu mesajda. Import: dat yok → `failed`, `R3trans` çağrısı yok; rc 0 → `ok`; `ImportHandler.writes is True`, `ExportHandler.writes is False`; `commands()` runner çağırmaz.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: R3trans export ve import`.
 
 ### Task 7: manual ve check
 
@@ -274,9 +274,9 @@ Kararlar:
 - `manual` `params`: `instructions` (zorunlu metin). `run` → `StepResult("waiting", instructions)`. `commands` → `[]`.
 - `check` `params`: `command` (zorunlu), `expect_exit` (varsayılan 0), `expect_regex` (isteğe bağlı, stdout'ta `re.search`). `command` içinde `{sid} {instance_no} {schema} {client} {hdb_key}` yer tutucuları `str.format` ile doldurulur. Eşleşmezse `failed`; mesajda beklenen ve gelen çıkış kodu ile stdout'un ilk 500 karakteri.
 
-- [ ] **Step 1: Başarısız testler.** manual: `waiting` + talimat, runner çağrısı yok. check: `expect_exit: 3` ve exit 3 → `ok`; exit 4 → `failed`; `expect_regex` eşleşir/eşleşmez; yer tutucular doldurulur (`sapcontrol -nr {instance_no}` → `-nr 00`); `HANDLERS` beş türü de içerir.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: manual ve check adımları`.
+- [x] **Step 1: Başarısız testler.** manual: `waiting` + talimat, runner çağrısı yok. check: `expect_exit: 3` ve exit 3 → `ok`; exit 4 → `failed`; `expect_regex` eşleşir/eşleşmez; yer tutucular doldurulur (`sapcontrol -nr {instance_no}` → `-nr 00`); `HANDLERS` beş türü de içerir.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: manual ve check adımları`.
 
 ### Task 8: Komut satırı, pilot kataloğu, uçtan uca test
 
@@ -319,7 +319,7 @@ Pilot kataloğu (tablo adlarında `# Faz 0'da doğrulanacak` yorumu olanlar tasa
 
 `inventory/ORNEK.yaml`: tüm alanlar örnek değerlerle (`sid: XYZ`, `host: ornek-host`, `forbidden_sids: [PRD]`); gerçek host/anahtar içermez.
 
-- [ ] **Step 1: Başarısız testler.** `test_catalog_files.py`: depodaki `steps/` `load_catalog` ile hatasız yüklenir, tablodaki tüm id'ler vardır, `rfc_export` 12 tabloyu bu sırayla içerir, `post` fazında `secstore_temizlik` `rfc_import`'tan önce gelir; `inventory/ORNEK.yaml` `load_system` ile yüklenir. `test_cli.py`: `plan` `runner_factory`'yi çağırmaz ve `R3trans` içeren satır basar; bilinmeyen SID → çıkış 2; `skip` gerekçesiz → çıkış 2. `test_e2e.py`: depodaki katalog + tablo başına sabit hdbsql çıktısı veren `FakeRunner` ile `start → advance → (manual'lar done) → confirm-restore → advance → … → DONE`; sonunda `rfc_tablolari` `ok`, `data/runs/<id>/snapshot/dbcon/pre/DBCON.json` içinde ham parola yok; ikinci senaryo: restore sonrası `RFCDES` çıktısı farklı → `rfc_tablolari` `failed`, durum `CHECK`.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. `README.md`: kurulum, komutlar, bir refresh'in baştan sona akışı (Türkçe, kısa).
-- [ ] **Step 4:** `python -m pytest -q` → tümü PASS; `python -m app.cli --inventory inventory plan --sid XYZ` komut dökümünü basar.
-- [ ] **Step 5:** Commit `feat: komut satırı ve pilot kataloğu`.
+- [x] **Step 1: Başarısız testler.** `test_catalog_files.py`: depodaki `steps/` `load_catalog` ile hatasız yüklenir, tablodaki tüm id'ler vardır, `rfc_export` 12 tabloyu bu sırayla içerir, `post` fazında `secstore_temizlik` `rfc_import`'tan önce gelir; `inventory/ORNEK.yaml` `load_system` ile yüklenir. `test_cli.py`: `plan` `runner_factory`'yi çağırmaz ve `R3trans` içeren satır basar; bilinmeyen SID → çıkış 2; `skip` gerekçesiz → çıkış 2. `test_e2e.py`: depodaki katalog + tablo başına sabit hdbsql çıktısı veren `FakeRunner` ile `start → advance → (manual'lar done) → confirm-restore → advance → … → DONE`; sonunda `rfc_tablolari` `ok`, `data/runs/<id>/snapshot/dbcon/pre/DBCON.json` içinde ham parola yok; ikinci senaryo: restore sonrası `RFCDES` çıktısı farklı → `rfc_tablolari` `failed`, durum `CHECK`.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. `README.md`: kurulum, komutlar, bir refresh'in baştan sona akışı (Türkçe, kısa).
+- [x] **Step 4:** `python -m pytest -q` → tümü PASS; `python -m app.cli --inventory inventory plan --sid XYZ` komut dökümünü basar.
+- [x] **Step 5:** Commit `feat: komut satırı ve pilot kataloğu`.

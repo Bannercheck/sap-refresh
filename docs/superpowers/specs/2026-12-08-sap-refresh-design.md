@@ -63,9 +63,9 @@ sap-refresh/
 ## Fazlar
 
 - [ ] **Faz 0 – Keşif (salt okunur):** Pilot sistemde erişimi, tablo adlarını, `hdbsql` ve `R3trans` export'unu doğrula; sonuçları tasarım dokümanına yaz.
-- [ ] **Faz 1 – Motor:** Envanter, adım arayüzü, durum makinesi, kaldığı yerden devam, sahte çalıştırıcı, `dry-run`. Komut satırından çalışır.
-- [ ] **Faz 2 – Snapshot ve fark:** A grubu adımları, maskeleme, fark çıktısı.
-- [ ] **Faz 3 – RFC export/import:** SID koruması ile birlikte.
+- [x] **Faz 1 – Motor:** Envanter, adım arayüzü, durum makinesi, kaldığı yerden devam, sahte çalıştırıcı, `dry-run`. Komut satırından çalışır.
+- [x] **Faz 2 – Snapshot ve fark:** A grubu adımları, maskeleme, fark çıktısı.
+- [x] **Faz 3 – RFC export/import:** SID koruması ile birlikte.
 - [ ] **Faz 4 – Arayüz:** Çalıştırma ekranı, fark ekranı, onaylar.
 - [ ] **Faz 5 – Manual adımlar ve teslim raporu.**
 - [ ] **Faz 6 – Pilot:** Gerçek bir refresh'te elle yönteme paralel çalıştır, sonuçları karşılaştır; v2 listesini çıkar.
