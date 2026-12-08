@@ -71,3 +71,11 @@ def test_example_inventory_loads():
     assert system.sid == "XYZ"
     assert system.host == "ornek-host"
     assert system.forbidden_sids == ("PRD",)
+
+
+def test_gitignore_excludes_real_inventory_but_keeps_example():
+    # F7: gerçek envanter dosyaları depoya girmez.
+    lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "inventory/*.yaml" in lines
+    assert "!inventory/ORNEK.yaml" in lines
+    assert lines.index("inventory/*.yaml") < lines.index("!inventory/ORNEK.yaml")
