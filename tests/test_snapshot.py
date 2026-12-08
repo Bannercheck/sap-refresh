@@ -153,3 +153,23 @@ def test_commands_does_not_call_runner(tmp_path):
         build_query_command("K", "SAPHANADB", "/ABC/T"),
     ]
     assert runner.calls == []
+
+
+def test_hdbsql_error_with_empty_stderr_never_puts_stdout_in_message(tmp_path):
+    # F2: stdout maskelenmemiş satır içerebilir; mesaja asla girmez.
+    secret = '"ALI","GizliDeger999"'
+    step = make_step(["ZYOK"])
+    runner = table_runner({"ZYOK": CommandResult(1, f"BNAME,PASSCODE\n{secret}\n", "")})
+    r = SnapshotHandler().run(ctx(tmp_path, step, "pre", runner))
+    assert r.status == "failed"
+    assert "GizliDeger999" not in r.message
+    assert "ZYOK" in r.message and "bayt" in r.message
+
+
+def test_hdbsql_error_stderr_trimmed_to_500_chars(tmp_path):
+    step = make_step(["ZYOK"])
+    runner = table_runner({"ZYOK": CommandResult(1, "gizli", "E" * 600 + "SON")})
+    r = SnapshotHandler().run(ctx(tmp_path, step, "pre", runner))
+    assert r.status == "failed"
+    assert "E" * 500 in r.message and "E" * 501 not in r.message and "SON" not in r.message
+    assert "gizli" not in r.message

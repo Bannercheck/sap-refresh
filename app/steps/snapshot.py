@@ -7,6 +7,8 @@ from app.engine.handler import Ctx, StepResult
 from app.steps.diff import diff_tables, mask_rows
 from app.steps.hdbsql import build_query_command, parse_rows
 
+STDERR_LIMIT = 500
+
 
 class _StepFailed(Exception):
     pass
@@ -43,7 +45,10 @@ def _read_table(ctx: Ctx, table: dict) -> dict:
             raise _StepFailed(f"{name}: where koşulu geçersiz (';' ve satır sonu kullanılamaz)")
     result = ctx.runner.run(_command(ctx, table))
     if result.exit_code != 0:
-        detail = (result.stderr or result.stdout).strip()
+        # stdout maskelenmemiş satır içerebilir: mesaja yalnızca stderr girer.
+        detail = result.stderr.strip()[:STDERR_LIMIT]
+        if not detail:
+            detail = f"stderr boş; stdout {len(result.stdout.encode('utf-8'))} bayt"
         raise _StepFailed(f"{name}: hdbsql hatası (çıkış kodu {result.exit_code}): {detail}")
     try:
         columns, rows = parse_rows(result.stdout)
