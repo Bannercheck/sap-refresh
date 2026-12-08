@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Çalıştırma {{ run.id }} <span class="run-sid">({{ run.sid }})</span></h1>
+<nav class="run-nav" aria-label="Çalıştırma sayfaları">
+  <ul>
+    <li><a href="/runs/{{ run.id }}/report">Teslim raporu</a></li>
+    <li><a href="/runs/{{ run.id }}/audit">İşlem kaydı</a></li>
+  </ul>
+</nav>
+{% include "_steps.html" %}
+{% if disabled %}
+<section class="disabled-steps" aria-labelledby="disabled-heading">
+  <h2 id="disabled-heading">Kapalı adımlar</h2>
+  <p>Katalogda kapalı (<code>enabled: false</code>) adımlar çalıştırmaya girmez.</p>
+  <ul class="step-list">
+    {% for s in disabled %}
+    <li class="step"><span class="step-title">{{ s.title }}</span> <code class="step-id">{{ s.id }}</code></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

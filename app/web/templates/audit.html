@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when %}
+{% block content %}
+<h1>İşlem kaydı: Çalıştırma {{ run.id }} <span class="run-sid">({{ run.sid }})</span></h1>
+<p><a href="/runs/{{ run.id }}">Çalıştırmaya dön</a></p>
+{% if audit %}
+<table class="data-table cards">
+  <caption>Yeniden eskiye</caption>
+  <thead><tr><th scope="col">Zaman</th><th scope="col">Kullanıcı</th><th scope="col">İşlem</th><th scope="col">Ayrıntı</th></tr></thead>
+  <tbody>
+    {% for a in audit %}
+    <tr>
+      <td data-label="Zaman">{{ when(a.at) }}</td>
+      <td data-label="Kullanıcı">{{ a.user }}</td>
+      <td data-label="İşlem">{{ a.action }}</td>
+      <td data-label="Ayrıntı">{{ a.detail or "-" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty-state">Bu çalıştırma için işlem kaydı yok.</p>
+{% endif %}
+{% endblock %}

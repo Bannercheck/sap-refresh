@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when %}
+{% block content %}
+<h1>Çalıştırmalar</h1>
+{% if runs %}
+<table class="data-table cards">
+  <caption>Yeniden eskiye</caption>
+  <thead>
+    <tr><th scope="col">No</th><th scope="col">SID</th><th scope="col">Durum</th><th scope="col">Başlangıç</th><th scope="col">Başlatan</th></tr>
+  </thead>
+  <tbody>
+    {% for item in runs %}
+    <tr>
+      <th scope="row" data-label="No"><a href="/runs/{{ item.run.id }}">Çalıştırma {{ item.run.id }}</a></th>
+      <td data-label="SID">{{ item.run.sid }}</td>
+      <td data-label="Durum">{{ state_names.get(item.run.state, item.run.state) }}</td>
+      <td data-label="Başlangıç">{{ when(item.run.created_at) }}</td>
+      <td data-label="Başlatan">{{ item.starter }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty-state">Henüz çalıştırma yok.</p>
+{% endif %}
+
+<section class="systems" aria-labelledby="systems-heading">
+  <h2 id="systems-heading">Sistemler</h2>
+  {% if sids %}
+  <ul class="system-list">
+    {% for sid in sids %}
+    <li><span class="system-sid">{{ sid }}</span> <a href="/plan/{{ sid }}">Komut dökümü</a></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty-state">Envanterde sistem yok.</p>
+  {% endif %}
+</section>
+{% endblock %}

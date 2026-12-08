@@ -44,8 +44,21 @@ python -m app.cli [--inventory inventory] [--catalog steps] [--data data] <komut
 | `retry RUN STEP PHASE` | Başarısız adımı yeniden denenecek yapar |
 | `skip RUN STEP PHASE --reason METİN` | Adımı gerekçeyle atlar |
 | `diff RUN STEP` | Snapshot adımının öncesi/sonrası farkını basar (değişen, eksik, yeni) |
+| `serve [--host 127.0.0.1] [--port 8080] [--insecure-cookies]` | Web arayüzünü başlatır (aşağıya bakın) |
 
 Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
+
+## Web arayüzü
+
+```sh
+python -m app.cli user add ayse          # parola iki kez sorulur, en az 12 karakter
+python -m app.cli serve --insecure-cookies   # yalnızca bu makineden: http://127.0.0.1:8080
+```
+
+- Girişsiz yalnızca `/login` ve `/static/*` açıktır. Oturum çerezi (`sr_session`) `HttpOnly`, `SameSite=Strict` ve varsayılan olarak `Secure`'dur; `Secure` çerez düz HTTP üzerinden geri gönderilmez. Bu yüzden `serve` ağa açılacaksa (`--host 127.0.0.1` dışında) önüne TLS sonlandıran bir ters vekil koyun; `--insecure-cookies` yalnızca `--host 127.0.0.1` ile kabul edilir, aksi hâlde komut çıkış kodu 2 ile durur.
+- 5 hatalı girişte hesap 15 dakika kilitlenir; hata mesajı kilit durumunu ayırt etmez. Başarılı giriş ve çıkış işlem kaydına yazılır.
+- Sayfalar: çalıştırmalar listesi, sistem başına komut dökümü (`/plan/<SID>`), çalıştırma sayfası (faz şeridi, faz başına adımlar, kapalı adımlar; açıkken 2 saniyede bir yenilenir), snapshot farkı, yazdırılabilir teslim raporu ve işlem kaydı.
+- Dış kaynak yok: betik (`htmx.min.js` 2.x), stil ve ikonlar `app/web/static/` altından sunulur.
 
 ## Bir refresh'in akışı
 

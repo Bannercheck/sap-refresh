@@ -1,0 +1,38 @@
+{% from "_macros.html" import when, status_badge %}
+{% set current = run_states.index(run.state) if run.state in run_states else -1 %}
+<section id="steps" class="run-steps" aria-label="Fazlar ve adımlar"{% if run.state != "DONE" %} hx-get="/runs/{{ run.id }}/steps" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <ol class="phase-strip" aria-label="Çalıştırma durumu">
+    {% for st in run_states %}
+    {% if loop.index0 < current %}
+    <li class="phase phase-done">{{ state_names[st] }}<span class="visually-hidden"> (geçildi)</span></li>
+    {% elif loop.index0 == current %}
+    <li class="phase phase-current" aria-current="step">{{ state_names[st] }}</li>
+    {% else %}
+    <li class="phase phase-upcoming">{{ state_names[st] }}</li>
+    {% endif %}
+    {% endfor %}
+  </ol>
+  {% for phase, rows in phases %}
+  <section class="phase-steps" aria-labelledby="phase-{{ phase }}">
+    <h2 id="phase-{{ phase }}">{{ phase_names[phase] }}</h2>
+    {% if rows %}
+    <ol class="step-list">
+      {% for row in rows %}
+      <li class="step step-{{ row.status }}">
+        <div class="step-head">
+          <span class="step-title">{{ titles.get(row.step_id, row.step_id) }}</span>
+          <code class="step-id">{{ row.step_id }}</code>
+          {{ status_badge(row.status) }}
+        </div>
+        {% if row.message %}<p class="step-message">{{ row.message }}</p>{% endif %}
+        <p class="step-times">Başlangıç: {{ when(row.started_at) }} · Bitiş: {{ when(row.finished_at) }}</p>
+        {% if row.step_id in diff_steps %}<p class="step-links"><a href="/runs/{{ run.id }}/diff/{{ row.step_id }}">Fark</a></p>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty-state">Bu fazda adım yok.</p>
+    {% endif %}
+  </section>
+  {% endfor %}
+</section>

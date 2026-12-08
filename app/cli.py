@@ -21,6 +21,7 @@ from app.web.webdb import WebDb
 
 USER_RE = re.compile(r"^[a-z0-9_.-]{2,32}$")
 MIN_PASSWORD = 12
+LOCALHOST = "127.0.0.1"
 
 
 class CliError(Exception):
@@ -62,6 +63,12 @@ def _parser() -> argparse.ArgumentParser:
     u.add_parser("add", help="kullanıcı ekle (parola sorulur)").add_argument("name")
     u.add_parser("passwd", help="parola değiştir (parola sorulur)").add_argument("name")
     u.add_parser("list", help="kullanıcıları listele")
+
+    s = sub.add_parser("serve", help="web arayüzünü başlat")
+    s.add_argument("--host", default=LOCALHOST, help=f"dinlenecek adres (varsayılan {LOCALHOST})")
+    s.add_argument("--port", type=int, default=8080, help="port (varsayılan 8080)")
+    s.add_argument("--insecure-cookies", action="store_true",
+                   help=f"çerezlerde Secure bayrağı olmaz (yalnızca --host {LOCALHOST})")
     return p
 
 
@@ -109,6 +116,20 @@ def _user(args, data: Path) -> int:
     return 0
 
 
+def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> int:
+    if args.insecure_cookies and args.host != LOCALHOST:
+        raise CliError(f"--insecure-cookies yalnızca --host {LOCALHOST} ile kullanılır; "
+                       "düz HTTP ile ağa açılmaz")
+    import uvicorn
+
+    from app.web.main import create_app
+
+    app = create_app(paths, runner_factory=runner_factory,
+                     secure_cookies=not args.insecure_cookies)
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
 def _status_lines(store: Store, catalog: list[StepDef], run_id: int) -> list[str]:
     run = store.get_run(run_id)
     titles = {s.id: s.title for s in catalog}
@@ -139,6 +160,9 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
 
     if args.command == "user":
         return _user(args, data)
+
+    if args.command == "serve":
+        return _serve(args, paths, runner_factory)
 
     # diff ve status katalog gerektirmez: bozuk bir katalog süren çalıştırmayı okunmaz yapmamalı.
     if args.command == "diff":
