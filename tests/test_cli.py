@@ -130,3 +130,60 @@ def test_diff_unreadable_file_exits_2(dirs, tmp_path, capsys):
     path.mkdir()                       # okunamayan yol: dizin -> OSError
     assert main([*dirs, "diff", "1", "ldap"], runner_factory=no_factory) == 2
     assert capsys.readouterr().err.startswith("Hata: Fark kaydı okunamadı")
+
+
+# --- kullanıcı komutları ---
+
+def answers(monkeypatch, *values):
+    it = iter(values)
+    monkeypatch.setattr("app.cli.getpass.getpass", lambda prompt="": next(it))
+
+
+def web_db(tmp_path):
+    from app.web.webdb import WebDb
+    return WebDb(tmp_path / "data" / "web.db")
+
+
+def test_user_add(dirs, tmp_path, monkeypatch, capsys):
+    from app.web.auth import verify_password
+    answers(monkeypatch, "cok-gizli-parola", "cok-gizli-parola")
+    assert main([*dirs, "user", "add", "ayse"], runner_factory=no_factory) == 0
+    out, err = capsys.readouterr()
+    assert "cok-gizli-parola" not in out + err
+    assert verify_password("cok-gizli-parola", web_db(tmp_path).get_password_hash("ayse"))
+
+
+def test_user_add_short_password_exits_2(dirs, tmp_path, monkeypatch, capsys):
+    answers(monkeypatch, "kisa-parola", "kisa-parola")
+    assert main([*dirs, "user", "add", "ayse"], runner_factory=no_factory) == 2
+    out, err = capsys.readouterr()
+    assert "12" in err and "kisa-parola" not in out + err
+    assert web_db(tmp_path).list_users() == []
+
+
+def test_user_add_mismatch_exits_2(dirs, tmp_path, monkeypatch, capsys):
+    answers(monkeypatch, "cok-gizli-parola", "cok-gizli-parolx")
+    assert main([*dirs, "user", "add", "ayse"], runner_factory=no_factory) == 2
+    out, err = capsys.readouterr()
+    assert "eşleşmiyor" in err and "cok-gizli" not in out + err
+    assert web_db(tmp_path).list_users() == []
+
+
+def test_user_add_duplicate_and_invalid_name(dirs, monkeypatch, capsys):
+    answers(monkeypatch, *["cok-gizli-parola"] * 4)
+    assert main([*dirs, "user", "add", "ayse"], runner_factory=no_factory) == 0
+    assert main([*dirs, "user", "add", "ayse"], runner_factory=no_factory) == 2
+    for bad in ("Ayse", "a", "a/b", "x" * 33):
+        assert main([*dirs, "user", "add", bad], runner_factory=no_factory) == 2
+
+
+def test_user_passwd_and_list(dirs, tmp_path, monkeypatch, capsys):
+    from app.web.auth import verify_password
+    answers(monkeypatch, *["cok-gizli-parola"] * 2, *["yepyeni-parola-1"] * 2)
+    assert main([*dirs, "user", "passwd", "ayse"], runner_factory=no_factory) == 2
+    assert main([*dirs, "user", "add", "ayse"], runner_factory=no_factory) == 0
+    assert main([*dirs, "user", "passwd", "ayse"], runner_factory=no_factory) == 0
+    assert verify_password("yepyeni-parola-1", web_db(tmp_path).get_password_hash("ayse"))
+    capsys.readouterr()
+    assert main([*dirs, "user", "list"], runner_factory=no_factory) == 0
+    assert capsys.readouterr().out.split() == ["ayse"]
