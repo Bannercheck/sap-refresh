@@ -1,9 +1,12 @@
 """Çalıştırma motoru: adımları faz sırasıyla yürüten durum makinesi."""
 
+import fcntl
+import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.engine.catalog import PHASES, StepDef
-from app.engine.guard import verify_sid
+from app.engine.guard import SidMismatch, verify_sid
 from app.engine.handler import Ctx, Handler, StepResult
 from app.engine.inventory import System
 from app.engine.runner import Runner
@@ -19,6 +22,7 @@ _NEXT_STATE = {"PRE": "WAIT_RESTORE", "POST": "CHECK", "CHECK": "DONE"}
 _RESULT_STATUSES = ("ok", "failed", "waiting")
 _SKIPPABLE = ("failed", "waiting", "pending")
 INTERRUPTED = "yarıda kesildi"
+LOCKED = "başka bir işlem bu çalıştırmada çalışıyor"
 
 
 class Engine:
@@ -50,6 +54,29 @@ class Engine:
     def _ctx(self, run_id: int, step: StepDef, phase: str) -> Ctx:
         return Ctx(system=self.system, runner=self.runner, run_dir=self._run_dir(run_id),
                    run_id=run_id, phase=phase, step=step)
+
+    @contextmanager
+    def _lock(self, run_id: int):
+        """Çalıştırma başına özel kilit; alınamazsa beklemeden EngineError."""
+        run_dir = self._run_dir(run_id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(run_dir / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise EngineError(LOCKED) from None
+            yield
+        finally:
+            os.close(fd)  # kilidi de bırakır
+
+    def _verify_sid(self) -> None:
+        try:
+            verify_sid(self.system, self.runner)
+        except SidMismatch as exc:
+            raise EngineError(str(exc)) from exc
+        except Exception as exc:  # bağlantı hatası vb.
+            raise EngineError(f"SID doğrulanamadı: {exc}") from exc
 
     def _step_row(self, run_id: int, step_id: str, phase: str):
         for row in self.store.steps(run_id, phase):
@@ -86,50 +113,60 @@ class Engine:
         return run_id
 
     def advance(self, run_id: int) -> str:
-        for row in self.store.steps(run_id):
-            if row.status == "running":
-                self.store.set_step(run_id, row.step_id, row.phase, "failed", INTERRUPTED)
-        while True:
-            state = self.store.get_run(run_id).state
-            phase = _STATE_PHASE.get(state)
-            if phase is None:  # WAIT_RESTORE, DONE
-                return state
-            for row in self.store.steps(run_id, phase):
-                if row.status in ("failed", "waiting"):
+        with self._lock(run_id):
+            # Kilit bizdeyse "running" kalan adımın süreci artık yok: yarıda kesilmiştir.
+            for row in self.store.steps(run_id):
+                if row.status == "running":
+                    self.store.set_step(run_id, row.step_id, row.phase, "failed", INTERRUPTED)
+            sid_verified = False
+            while True:
+                state = self.store.get_run(run_id).state
+                phase = _STATE_PHASE.get(state)
+                if phase is None:  # WAIT_RESTORE, DONE
                     return state
-                if row.status == "pending":
-                    if self._execute(run_id, row.step_id, phase).status != "ok":
+                for row in self.store.steps(run_id, phase):
+                    if row.status in ("failed", "waiting"):
                         return state
-            nxt = _NEXT_STATE[state]
-            self.store.set_run_state(run_id, nxt)
-            if nxt != "CHECK":
-                return nxt
+                    if row.status == "pending":
+                        if not sid_verified:  # ilk adımdan önce bir kez; okuyan adımlar dahil
+                            self._verify_sid()
+                            sid_verified = True
+                        if self._execute(run_id, row.step_id, phase).status != "ok":
+                            return state
+                nxt = _NEXT_STATE[state]
+                self.store.set_run_state(run_id, nxt)
+                if nxt != "CHECK":
+                    return nxt
 
     def confirm_restore(self, run_id: int) -> None:
-        state = self.store.get_run(run_id).state
-        if state != "WAIT_RESTORE":
-            raise EngineError(f"Restore onayı yalnızca Restore bekleniyor durumunda verilir (şu an: {state})")
-        self.store.set_run_state(run_id, "POST")
+        with self._lock(run_id):
+            state = self.store.get_run(run_id).state
+            if state != "WAIT_RESTORE":
+                raise EngineError(f"Restore onayı yalnızca Restore bekleniyor durumunda verilir (şu an: {state})")
+            self.store.set_run_state(run_id, "POST")
 
     def confirm_manual(self, run_id: int, step_id: str, phase: str, note: str = "") -> None:
-        row = self._step_row(run_id, step_id, phase)
-        if row.status != "waiting":
-            raise EngineError(f"{step_id}: adım beklemede değil (durum: {row.status})")
-        self.store.set_step(run_id, step_id, phase, "ok", note)
+        with self._lock(run_id):
+            row = self._step_row(run_id, step_id, phase)
+            if row.status != "waiting":
+                raise EngineError(f"{step_id}: adım beklemede değil (durum: {row.status})")
+            self.store.set_step(run_id, step_id, phase, "ok", note)
 
     def retry(self, run_id: int, step_id: str, phase: str) -> None:
-        row = self._step_row(run_id, step_id, phase)
-        if row.status != "failed":
-            raise EngineError(f"{step_id}: yalnızca başarısız adım yeniden denenir (durum: {row.status})")
-        self.store.set_step(run_id, step_id, phase, "pending")
+        with self._lock(run_id):
+            row = self._step_row(run_id, step_id, phase)
+            if row.status != "failed":
+                raise EngineError(f"{step_id}: yalnızca başarısız adım yeniden denenir (durum: {row.status})")
+            self.store.set_step(run_id, step_id, phase, "pending")
 
     def skip(self, run_id: int, step_id: str, phase: str, reason: str) -> None:
         if not reason or not reason.strip():
             raise EngineError(f"{step_id}: atlama gerekçesi boş olamaz")
-        row = self._step_row(run_id, step_id, phase)
-        if row.status not in _SKIPPABLE:
-            raise EngineError(f"{step_id}: bu durumdaki adım atlanamaz (durum: {row.status})")
-        self.store.set_step(run_id, step_id, phase, "skipped", reason)
+        with self._lock(run_id):
+            row = self._step_row(run_id, step_id, phase)
+            if row.status not in _SKIPPABLE:
+                raise EngineError(f"{step_id}: bu durumdaki adım atlanamaz (durum: {row.status})")
+            self.store.set_step(run_id, step_id, phase, "skipped", reason)
 
     def plan(self) -> list[tuple[str, str, list[str]]]:
         return [

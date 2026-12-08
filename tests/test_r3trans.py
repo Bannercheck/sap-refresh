@@ -64,7 +64,7 @@ def export_params():
 # --- Export ---------------------------------------------------------------
 
 def test_export_writes_flag():
-    assert ExportHandler.writes is False
+    assert ExportHandler.writes is True   # F4: uzak dosya sistemine yazar
     assert ImportHandler.writes is True
 
 

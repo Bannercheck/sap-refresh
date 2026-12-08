@@ -192,14 +192,15 @@ def test_advance_in_wait_restore_calls_no_handler(tmp_path):
 
 
 def test_writes_with_wrong_sid_fails_without_calling_handler(tmp_path):
+    # F4: SID advance başında doğrulanır; uyuşmazlıkta hiçbir adım çalışmaz ve durumu değişmez.
     log = []
     h = FakeHandler(log, writes=True)
     runner = sid_runner("C4P")
     eng = make_engine(tmp_path, all_handlers(h), runner=runner)
     rid = eng.start()
-    assert eng.advance(rid) == "PRE"
-    row = eng.store.steps(rid, "pre")[0]
-    assert row.status == "failed" and "C4P" in row.message
+    with pytest.raises(EngineError, match="C4P"):
+        eng.advance(rid)
+    assert all(s == "pending" for _, _, s in statuses(eng, rid))
     assert log == []
     assert len(runner.calls) == 1
 
@@ -211,7 +212,8 @@ def test_writes_with_right_sid_runs_handler(tmp_path):
     rid = eng.start()
     assert eng.advance(rid) == "WAIT_RESTORE"
     assert log == [("a", "pre"), ("b", "pre")]
-    assert len(runner.calls) == 2
+    # F4: advance başında bir kez + yazan her adımdan önce bir kez
+    assert len(runner.calls) == 3
 
 
 def test_handler_exception_marks_failed(tmp_path):
@@ -264,3 +266,151 @@ def test_resume_with_new_engine_on_same_store(tmp_path):
     assert eng2.advance(rid) == "DONE"
     assert log == [("a", "pre"), ("b", "pre"), ("a", "post"), ("a", "post"),
                    ("c", "post"), ("b", "check")]
+
+
+# --- F4: advance başında SID doğrulaması ---
+
+@pytest.mark.parametrize("sid", ["C4P", "XYZ"])
+def test_read_steps_do_not_run_on_wrong_sid(tmp_path, sid):
+    log = []
+    runner = sid_runner(sid)
+    eng = make_engine(tmp_path, all_handlers(FakeHandler(log)), runner=runner)
+    rid = eng.start()
+    with pytest.raises(EngineError, match=sid):
+        eng.advance(rid)
+    assert log == []
+    assert all(s == "pending" for _, _, s in statuses(eng, rid))
+    assert eng.store.get_run(rid).state == "PRE"
+    assert runner.calls == [("echo $SAPSYSTEMNAME", None)]
+
+
+def test_runner_exception_during_sid_check_raises_engine_error(tmp_path):
+    def boom(command, stdin):
+        raise OSError("bağlantı reddedildi")
+    log = []
+    eng = make_engine(tmp_path, all_handlers(FakeHandler(log)), runner=FakeRunner(boom))
+    rid = eng.start()
+    with pytest.raises(EngineError, match="bağlantı reddedildi"):
+        eng.advance(rid)
+    assert log == []
+    assert all(s == "pending" for _, _, s in statuses(eng, rid))
+
+
+def test_sid_checked_once_per_advance_before_first_step(tmp_path):
+    order = []
+    runner = FakeRunner(lambda c, i: (order.append("sid"), CommandResult(0, "C4Q\n"))[1])
+
+    class Spy(FakeHandler):
+        def run(self, ctx):
+            order.append(ctx.step.id)
+            return StepResult("ok")
+
+    eng = make_engine(tmp_path, all_handlers(Spy([])), runner=runner)
+    rid = eng.start()
+    assert eng.advance(rid) == "WAIT_RESTORE"
+    assert order == ["sid", "a", "b"]
+    eng.confirm_restore(rid)
+    order.clear()
+    assert eng.advance(rid) == "DONE"        # POST -> CHECK aynı advance'te
+    assert order == ["sid", "a", "c", "b"]
+
+
+def test_no_sid_check_when_nothing_to_run(tmp_path):
+    h = FakeHandler([], results={("a", "pre"): [StepResult("failed", "x")]})
+    runner = sid_runner()
+    eng = make_engine(tmp_path, all_handlers(h), runner=runner)
+    rid = eng.start()
+    assert eng.advance(rid) == "PRE"
+    n = len(runner.calls)
+    assert eng.advance(rid) == "PRE"         # başarısız adımda duruyor: çalışacak adım yok
+    assert len(runner.calls) == n
+    eng.skip(rid, "a", "pre", "gerek yok")
+    eng.advance(rid)
+    assert eng.store.get_run(rid).state == "WAIT_RESTORE"
+    n = len(runner.calls)
+    assert eng.advance(rid) == "WAIT_RESTORE"
+    assert len(runner.calls) == n
+
+
+def test_no_sid_check_when_done(tmp_path):
+    runner = sid_runner()
+    eng = make_engine(tmp_path, all_handlers(FakeHandler([])), runner=runner)
+    rid = eng.start()
+    eng.advance(rid)
+    eng.confirm_restore(rid)
+    assert eng.advance(rid) == "DONE"
+    n = len(runner.calls)
+    assert eng.advance(rid) == "DONE"
+    assert len(runner.calls) == n
+
+
+# --- F1: çalıştırma başına kilit ---
+
+LOCKED = "başka bir işlem bu çalıştırmada çalışıyor"
+
+
+def test_second_engine_cannot_touch_run_while_advance_runs(tmp_path):
+    store = Store(tmp_path / "s.db")
+    seen = {}
+    holder = {}
+
+    class Probe(FakeHandler):
+        def run(self, ctx):
+            other = holder["eng2"]
+            rid = ctx.run_id
+            for name, call in [
+                ("advance", lambda: other.advance(rid)),
+                ("retry", lambda: other.retry(rid, "a", "pre")),
+                ("skip", lambda: other.skip(rid, "a", "pre", "neden")),
+                ("confirm_manual", lambda: other.confirm_manual(rid, "a", "pre")),
+                ("confirm_restore", lambda: other.confirm_restore(rid)),
+            ]:
+                with pytest.raises(EngineError, match=LOCKED):
+                    call()
+                seen[name] = other.store.steps(rid, "pre")[0].status
+            return StepResult("ok")
+
+    log = []
+    eng1 = make_engine(tmp_path, {"snapshot": Probe(log), "check": FakeHandler(log),
+                                  "manual": FakeHandler(log)}, store=store)
+    holder["eng2"] = make_engine(tmp_path, all_handlers(FakeHandler(log)),
+                                 store=Store(tmp_path / "s.db"))
+    rid = eng1.start()
+    assert eng1.advance(rid) == "WAIT_RESTORE"
+    # İkinci motor çalışan adımı "yarıda kesildi" yapmadı
+    assert seen == {k: "running" for k in
+                    ("advance", "retry", "skip", "confirm_manual", "confirm_restore")}
+    assert [r.status for r in store.steps(rid, "pre")] == ["ok", "ok"]
+    assert (tmp_path / "runs" / str(rid) / ".lock").exists()
+    # Kilit bırakıldı: ikinci motor artık çalışabilir
+    holder["eng2"].confirm_restore(rid)
+    assert holder["eng2"].advance(rid) == "DONE"
+
+
+def test_lock_released_after_advance_raises(tmp_path):
+    store = Store(tmp_path / "s.db")
+    eng1 = make_engine(tmp_path, all_handlers(FakeHandler([])), runner=sid_runner("C4P"),
+                       store=store)
+    rid = eng1.start()
+    with pytest.raises(EngineError):
+        eng1.advance(rid)
+    eng2 = make_engine(tmp_path, all_handlers(FakeHandler([])), store=Store(tmp_path / "s.db"))
+    assert eng2.advance(rid) == "WAIT_RESTORE"
+
+
+def test_lock_is_per_run(tmp_path):
+    store = Store(tmp_path / "s.db")
+    holder = {}
+
+    class Probe(FakeHandler):
+        def run(self, ctx):
+            if ctx.run_id == holder["r1"]:
+                assert holder["eng2"].advance(holder["r2"]) == "WAIT_RESTORE"
+            return StepResult("ok")
+
+    eng1 = make_engine(tmp_path, all_handlers(Probe([])), store=store)
+    holder["eng2"] = make_engine(tmp_path, all_handlers(FakeHandler([])),
+                                 store=Store(tmp_path / "s.db"))
+    holder["r1"] = eng1.start()
+    holder["r2"] = eng1.start()
+    assert eng1.advance(holder["r1"]) == "WAIT_RESTORE"

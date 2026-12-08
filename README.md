@@ -2,7 +2,7 @@
 
 SAP sistem refresh'inin ABAP tarafındaki adımlarını yürüten komut satırı aracı. DB restore kapsam dışıdır; ayrı araçla yapılır ve tamamlandığı elle onaylanır.
 
-Okuma yalnızca `hdbsql` ile (salt okunur), yazma yalnızca `R3trans` ile yapılır. Yazan her adımdan önce bağlı sistemin SID'i envanterle karşılaştırılır. Parola saklanmaz: SSH anahtar dosyası ve `hdbuserstore` anahtarı kullanılır; maskelenen kolonlar diske `sha256:...` olarak yazılır.
+Okuma yalnızca `hdbsql` ile (salt okunur), yazma yalnızca `R3trans` ile yapılır. Her `advance` ilk adımdan önce bağlı sistemin SID'ini envanterle karşılaştırır (uyuşmazsa hiçbir adım çalışmaz); yazan her adımdan önce (R3trans export/import) bu karşılaştırma yinelenir. Aynı çalıştırmada aynı anda yalnızca bir işlem (`advance`, `retry`, `skip`, `done`, `confirm-restore`) çalışabilir; diğeri "başka bir işlem bu çalıştırmada çalışıyor" hatasıyla durur. Parola saklanmaz: SSH anahtar dosyası ve `hdbuserstore` anahtarı kullanılır; maskelenen kolonlar diske `sha256:...` olarak yazılır.
 
 ## Kurulum
 

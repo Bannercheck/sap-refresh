@@ -76,7 +76,7 @@ def _run_r3trans(ctx: Ctx, p: _Paths, control: str) -> StepResult:
 
 
 class ExportHandler:
-    writes = False
+    writes = True  # uzak dosya sistemine yazar: SID koruması her adımda çalışır
 
     @staticmethod
     def _control(ctx: Ctx, p: _Paths) -> str:
