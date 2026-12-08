@@ -28,7 +28,7 @@ class StepDef:
 
 
 def _check_name(name, where: str) -> None:
-    if not isinstance(name, str) or not NAME_RE.match(name):
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise CatalogError(f"{where}: geçersiz ad {name!r} (izin verilen: A-Z 0-9 _ /)")
 
 
@@ -59,7 +59,7 @@ def _parse_step(raw, source: Path) -> StepDef:
         if key not in raw:
             raise CatalogError(f"{source.name}: adımda eksik alan: {key}")
     step_id = raw["id"]
-    if not isinstance(step_id, str) or not ID_RE.match(step_id):
+    if not isinstance(step_id, str) or not ID_RE.fullmatch(step_id):
         raise CatalogError(f"{source.name}: geçersiz id {step_id!r} (izin verilen: a-z 0-9 _)")
     if raw["type"] not in TYPES:
         raise CatalogError(f"{step_id}: bilinmeyen type {raw['type']!r}")

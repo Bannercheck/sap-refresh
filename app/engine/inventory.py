@@ -56,7 +56,7 @@ def load_system(path: Path) -> System:
             values[f.name] = raw
 
     system = System(**values)
-    if not SID_RE.match(system.sid):
+    if not SID_RE.fullmatch(system.sid):
         raise InventoryError(f"Geçersiz sid: {system.sid!r} (3 karakter, büyük harf ile başlar)")
     if system.sid in system.forbidden_sids:
         raise InventoryError(f"sid {system.sid} yasak SID listesinde")

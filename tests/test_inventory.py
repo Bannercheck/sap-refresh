@@ -78,3 +78,9 @@ def test_invalid_sid_format_rejected(tmp_path, sid):
 def test_non_mapping_yaml_rejected(tmp_path):
     with pytest.raises(InventoryError):
         load_system(write(tmp_path, "- a\n- b\n"))
+
+
+def test_sid_with_trailing_newline_rejected(tmp_path):
+    text = VALID.replace("sid: QAS", 'sid: "QAS\\n"')
+    with pytest.raises(InventoryError, match="sid"):
+        load_system(write(tmp_path, text))

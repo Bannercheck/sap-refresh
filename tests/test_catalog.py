@@ -123,3 +123,21 @@ def test_missing_steps_key_rejected(tmp_path):
     write(tmp_path, "a.yaml", "adimlar: []\n")
     with pytest.raises(CatalogError, match="steps"):
         load_catalog(tmp_path)
+
+
+def test_table_name_with_trailing_newline_rejected(tmp_path):
+    write(tmp_path, "a.yaml", A.replace("tables: [USR02, /BI0/TABLE]", 'tables: ["USR02\\n"]'))
+    with pytest.raises(CatalogError):
+        load_catalog(tmp_path)
+
+
+def test_column_name_with_trailing_newline_rejected(tmp_path):
+    write(tmp_path, "a.yaml", A.replace("mask: [SDLUNAME]", 'mask: ["SDLUNAME\\n"]'))
+    with pytest.raises(CatalogError):
+        load_catalog(tmp_path)
+
+
+def test_id_with_trailing_newline_rejected(tmp_path):
+    write(tmp_path, "b.yaml", B.replace("id: b_only", 'id: "b_only\\n"'))
+    with pytest.raises(CatalogError):
+        load_catalog(tmp_path)
