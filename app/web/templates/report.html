@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import when, status_badge %}
+{% from "_macros.html" import when, status_badge, icon %}
 {% block content %}
 <h1>Teslim raporu: Çalıştırma {{ run.id }} ({{ run.sid }})</h1>
-<p class="print-hide"><a href="/runs/{{ run.id }}">Çalıştırmaya dön</a></p>
+<p class="print-hide back-link"><a class="btn btn-ghost" href="/runs/{{ run.id }}">{{ icon("i-back") }}<span>Çalıştırmaya dön</span></a></p>
 
-<section class="report-summary" aria-labelledby="summary-heading">
+<section class="report-summary panel" aria-labelledby="summary-heading">
   <h2 id="summary-heading">Özet</h2>
   <dl class="summary">
     <dt>SID</dt><dd>{{ run.sid }}</dd>
@@ -16,7 +16,7 @@
   </dl>
 </section>
 
-<section class="report-steps" aria-labelledby="steps-heading">
+<section class="report-steps panel" aria-labelledby="steps-heading">
   <h2 id="steps-heading">Adımlar</h2>
   {% for phase, rows in phases %}
   <h3>{{ phase_names[phase] }}</h3>
@@ -29,8 +29,8 @@
         <th scope="row" data-label="Adım">{{ titles.get(row.step_id, row.step_id) }} <code class="step-id">{{ row.step_id }}</code></th>
         <td data-label="Durum">{{ status_badge(row.status) }}</td>
         <td data-label="Mesaj" class="step-message">{{ row.message or "-" }}</td>
-        <td data-label="Başlangıç">{{ when(row.started_at) }}</td>
-        <td data-label="Bitiş">{{ when(row.finished_at) }}</td>
+        <td data-label="Başlangıç" class="num">{{ when(row.started_at) }}</td>
+        <td data-label="Bitiş" class="num">{{ when(row.finished_at) }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -41,7 +41,7 @@
   {% endfor %}
 </section>
 
-<section class="report-skipped" aria-labelledby="skipped-heading">
+<section class="report-skipped panel" aria-labelledby="skipped-heading">
   <h2 id="skipped-heading">Atlanan adımlar</h2>
   {% if skipped %}
   <ul>
@@ -54,7 +54,7 @@
   {% endif %}
 </section>
 
-<section class="report-diffs" aria-labelledby="diffs-heading">
+<section class="report-diffs panel" aria-labelledby="diffs-heading">
   <h2 id="diffs-heading">Farklar</h2>
   {% if diffs %}
   <table class="data-table cards">
@@ -71,9 +71,9 @@
       <tr>
         <th scope="row" data-label="Adım"><a href="/runs/{{ run.id }}/diff/{{ d.step_id }}">{{ titles.get(d.step_id, d.step_id) }}</a></th>
         <td data-label="Tablo">{{ t.name }}</td>
-        <td data-label="Değişen">{{ t.changed_count }}</td>
-        <td data-label="Eksik">{{ t.removed.rows|length }}</td>
-        <td data-label="Yeni">{{ t.added.rows|length }}</td>
+        <td data-label="Değişen" class="num">{{ t.changed_count }}</td>
+        <td data-label="Eksik" class="num">{{ t.removed.rows|length }}</td>
+        <td data-label="Yeni" class="num">{{ t.added.rows|length }}</td>
       </tr>
       {% endfor %}
       {% endfor %}
@@ -84,7 +84,7 @@
   {% endif %}
 </section>
 
-<section class="report-audit" aria-labelledby="audit-heading">
+<section class="report-audit panel" aria-labelledby="audit-heading">
   <h2 id="audit-heading">İşlem kaydı</h2>
   {% if audit %}
   <table class="data-table cards">
@@ -92,7 +92,7 @@
     <tbody>
       {% for a in audit %}
       <tr>
-        <td data-label="Zaman">{{ when(a.at) }}</td>
+        <td data-label="Zaman" class="num">{{ when(a.at) }}</td>
         <td data-label="Kullanıcı">{{ a.user }}</td>
         <td data-label="İşlem">{{ action_names.get(a.action, a.action) }}</td>
         <td data-label="Ayrıntı">{{ (state_names.get(a.detail, a.detail) if a.action == "advance" else a.detail) or "-" }}</td>

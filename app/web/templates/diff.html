@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon %}
 {% macro row_table(t) -%}
 <table class="data-table cards">
   <thead><tr>{% for c in t.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
@@ -11,18 +12,18 @@
 {%- endmacro %}
 {% block content %}
 <h1>Fark: {{ step_title }}</h1>
-<p><a href="/runs/{{ run.id }}">Çalıştırma {{ run.id }} ({{ run.sid }})</a> · <code class="step-id">{{ step_id }}</code></p>
+<p class="back-link"><a class="btn btn-ghost" href="/runs/{{ run.id }}">{{ icon("i-back") }}<span>Çalıştırma {{ run.id }} ({{ run.sid }})</span></a> <code class="step-id">{{ step_id }}</code></p>
 {% if tables is none %}
 {% if not errors %}
-<p class="empty-state">Fark kaydı yok. Adımın sonrası henüz çalışmamış olabilir; fark, öncesi ve sonrası okunduktan sonra oluşur.</p>
+<p class="empty-state panel">Fark kaydı yok. Adımın sonrası henüz çalışmamış olabilir; fark, öncesi ve sonrası okunduktan sonra oluşur.</p>
 {% endif %}
 {% elif not tables %}
-<p class="empty-state">Fark kaydında tablo yok.</p>
+<p class="empty-state panel">Fark kaydında tablo yok.</p>
 {% else %}
 {% for t in tables %}
-<section class="diff-table" aria-labelledby="diff-table-{{ loop.index }}">
+<section class="diff-table panel" aria-labelledby="diff-table-{{ loop.index }}">
   <h2 id="diff-table-{{ loop.index }}">{{ t.name }}</h2>
-  <p class="diff-counts">{{ t.changed_count }} değişen, {{ t.removed.rows|length }} eksik, {{ t.added.rows|length }} yeni</p>
+  <p class="diff-counts"><span class="count{{ " count-changed" if t.changed_count else "" }}">{{ t.changed_count }} değişen</span><span class="visually-hidden">, </span><span class="count{{ " count-removed" if t.removed.rows else "" }}">{{ t.removed.rows|length }} eksik</span><span class="visually-hidden">, </span><span class="count{{ " count-added" if t.added.rows else "" }}">{{ t.added.rows|length }} yeni</span></p>
   {% if not (t.changed or t.removed.rows or t.added.rows) %}
   <p class="empty-state">Fark yok: öncesi ve sonrası aynı.</p>
   {% endif %}
@@ -35,8 +36,8 @@
       <tr>
         <td data-label="Anahtar">{{ key }}</td>
         <td data-label="Kolon">{{ col }}</td>
-        <td data-label="Eski değer">{{ old }}</td>
-        <td data-label="Yeni değer">{{ new }}</td>
+        <td data-label="Eski değer" class="val-old">{{ old }}</td>
+        <td data-label="Yeni değer" class="val-new">{{ new }}</td>
       </tr>
       {% endfor %}
     </tbody>

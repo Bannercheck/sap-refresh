@@ -5,3 +5,7 @@
 {% macro status_badge(status) -%}
 <span class="badge badge-{{ status }}"><svg class="icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="/static/icons.svg#st-{{ status }}"></use></svg> {{ step_status_names.get(status, status) }}</span>
 {%- endmacro %}
+
+{% macro icon(name, cls="icon") -%}
+<svg class="{{ cls }}" width="20" height="20" aria-hidden="true" focusable="false"><use href="/static/icons.svg#{{ name }}"></use></svg>
+{%- endmacro %}

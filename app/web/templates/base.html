@@ -1,4 +1,4 @@
-<!doctype html>
+{% from "_macros.html" import icon %}<!doctype html>
 <html lang="tr">
 <head>
   <meta charset="utf-8">
@@ -12,7 +12,7 @@
 <body{% if csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
   <a class="skip-link" href="#main">İçeriğe geç</a>
   <header class="site-header">
-    <a class="brand" href="/">SAP refresh</a>
+    <a class="brand" href="/">{{ icon("i-brand", "icon brand-icon") }}<span>SAP refresh</span></a>
     {% if user %}
     <nav class="site-nav" aria-label="Ana menü">
       <ul>
@@ -20,20 +20,20 @@
       </ul>
     </nav>
     <div class="session">
-      <span class="session-user">{{ user }}</span>
+      <span class="session-user">{{ icon("i-user") }}<span>{{ user }}</span></span>
       <form class="logout-form" method="post" action="/logout">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button type="submit">Çıkış yap</button>
+        <button class="btn btn-ghost" type="submit">{{ icon("i-logout") }}<span>Çıkış yap</span></button>
       </form>
     </div>
     {% endif %}
   </header>
   <div class="flash-region" id="flash" role="alert">
     {%- for msg in errors|default([]) %}
-    <p class="flash flash-error">{{ msg }}</p>
+    <p class="flash flash-error">{{ icon("st-failed") }}<span>{{ msg }}</span></p>
     {%- endfor %}
     {%- for msg in warnings|default([]) %}
-    <p class="flash flash-warning">{{ msg }}</p>
+    <p class="flash flash-warning">{{ icon("i-warn") }}<span>{{ msg }}</span></p>
     {%- endfor %}
     {% block alerts %}{% endblock %}
   </div>
@@ -41,7 +41,7 @@
     {% block content %}
     <h1>{{ title }}</h1>
     {% if message %}<p>{{ message }}</p>{% endif %}
-    <p><a href="/">Çalıştırmalara dön</a></p>
+    <p><a class="btn btn-ghost" href="/">{{ icon("i-back") }}<span>Çalıştırmalara dön</span></a></p>
     {% endblock %}
   </main>
 </body>
