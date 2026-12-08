@@ -78,6 +78,21 @@ def test_set_step_terminal_sets_finished_at(tmp_path, status):
     assert datetime.fromisoformat(r.finished_at).utcoffset().total_seconds() == 0
 
 
+def test_set_step_retry_cycle_resets_timestamps(tmp_path):
+    st = Store(tmp_path / "s.db")
+    rid = st.create_run("QAS", STEPS)
+    st.set_step(rid, "s1", "PRE", "running")
+    st.set_step(rid, "s1", "PRE", "failed", "hata")
+    st.set_step(rid, "s1", "PRE", "pending")
+    r = st.steps(rid, "PRE")[0]
+    assert (r.status, r.started_at, r.finished_at) == ("pending", None, None)
+    st.set_step(rid, "s1", "PRE", "running")
+    r = st.steps(rid, "PRE")[0]
+    assert r.status == "running"
+    assert r.started_at is not None
+    assert r.finished_at is None
+
+
 def test_set_step_invalid_status(tmp_path):
     st = Store(tmp_path / "s.db")
     rid = st.create_run("QAS", STEPS)

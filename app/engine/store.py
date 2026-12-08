@@ -126,8 +126,10 @@ class Store:
             raise ValueError(f"Geçersiz adım durumu: {status}")
         sets = "status = ?, message = ?"
         args: list = [status, message]
-        if status == "running":
-            sets += ", started_at = ?"
+        if status == "pending":
+            sets += ", started_at = NULL, finished_at = NULL"
+        elif status == "running":
+            sets += ", started_at = ?, finished_at = NULL"
             args.append(_now())
         elif status in _FINISHED:
             sets += ", finished_at = ?"
