@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from app.engine.catalog import CatalogError, StepDef, load_catalog
+from app.engine.catalog import ID_RE, CatalogError, StepDef, load_catalog
 from app.engine.engine import Engine, EngineError
 from app.engine.inventory import SID_RE, InventoryError, System, load_system
 from app.engine.runner import CommandResult, Runner, SSHRunner
@@ -105,16 +105,31 @@ def _diff_lines(path: Path) -> list[str]:
 def _run(args, runner_factory: Callable[[System], Runner]) -> int:
     inventory, catalog_dir, data = Path(args.inventory), Path(args.catalog), Path(args.data)
 
+    # diff ve status katalog gerektirmez: bozuk bir katalog süren çalıştırmayı okunmaz yapmamalı.
     if args.command == "diff":
+        if not ID_RE.fullmatch(args.step):
+            raise CliError(f"Geçersiz adım: {args.step!r} (izin verilen: a-z 0-9 _)")
         path = data / "runs" / str(args.run) / "snapshot" / args.step / "diff.json"
         if not path.exists():
             print(f"Fark kaydı yok: {args.step} (çalıştırma {args.run}); "
                   f"adımın sonrası henüz çalışmamış olabilir", file=sys.stderr)
             return 2
-        print("\n".join(_diff_lines(path)))
+        try:
+            lines = _diff_lines(path)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise CliError(f"Fark kaydı okunamadı: {path}: {exc}") from exc
+        print("\n".join(lines))
         return 0
 
-    catalog = load_catalog(catalog_dir)
+    if args.command == "status":
+        try:
+            catalog = load_catalog(catalog_dir)
+        except CatalogError as exc:
+            print(f"Uyarı: katalog yüklenemedi, adım başlıkları gösterilmiyor: {exc}",
+                  file=sys.stderr)
+            catalog = []
+    else:
+        catalog = load_catalog(catalog_dir)
 
     if args.command == "plan":
         system = _load_system(inventory, args.sid)
