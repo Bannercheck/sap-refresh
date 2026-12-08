@@ -1,0 +1,50 @@
+# sap-refresh
+
+SAP sistem refresh'inin ABAP tarafındaki adımlarını yürüten komut satırı aracı. DB restore kapsam dışıdır; ayrı araçla yapılır ve tamamlandığı elle onaylanır.
+
+Okuma yalnızca `hdbsql` ile (salt okunur), yazma yalnızca `R3trans` ile yapılır. Yazan her adımdan önce bağlı sistemin SID'i envanterle karşılaştırılır. Parola saklanmaz: SSH anahtar dosyası ve `hdbuserstore` anahtarı kullanılır; maskelenen kolonlar diske `sha256:...` olarak yazılır.
+
+## Kurulum
+
+Python 3.12 veya üstü gerekir.
+
+```sh
+pip install -e '.[dev]'
+python -m pytest -q
+```
+
+Envanter: `inventory/ORNEK.yaml` dosyasını `inventory/<SID>.yaml` olarak kopyalayıp değerleri doldurun (host, instance no, şema, client, `<sid>adm` kullanıcısı, SSH anahtar dosyasının yolu, `hdbuserstore` anahtarının adı, çalışma dizini, komşu sistemler, yasak SID listesi). Depoya gerçek host ya da anahtar koymayın.
+
+Adım kataloğu `steps/*.yaml` dosyalarındadır; dosyalar ad sırasıyla, adımlar dosya içindeki sırayla çalışır. `# Faz 0'da doğrulanacak` yorumlu tablolar pilot sistemde henüz doğrulanmamıştır.
+
+## Komutlar
+
+```
+python -m app.cli [--inventory inventory] [--catalog steps] [--data data] <komut>
+```
+
+| Komut | Ne yapar |
+|---|---|
+| `plan --sid SID` | Çalıştırmadan tüm komutların dökümünü basar; sisteme bağlanmaz |
+| `start --sid SID` | Yeni çalıştırma açar, numarasını basar |
+| `advance RUN` | Sıradaki adımları çalıştırır; hata, elle yapılacak adım ya da Restore bekleniyor durumunda durur ve durumu basar |
+| `status RUN` | Çalıştırma durumu ve her adım: `faz  durum  id  başlık  mesaj` |
+| `confirm-restore RUN` | Restore tamamlandı onayı; Post process'e geçer |
+| `done RUN STEP PHASE [--note METİN]` | Elle yapılan adımı tamamlandı işaretler |
+| `retry RUN STEP PHASE` | Başarısız adımı yeniden denenecek yapar |
+| `skip RUN STEP PHASE --reason METİN` | Adımı gerekçeyle atlar |
+| `diff RUN STEP` | Snapshot adımının öncesi/sonrası farkını basar (değişen, eksik, yeni) |
+
+Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
+
+## Bir refresh'in akışı
+
+1. `plan --sid C4Q` ile komut dökümünü gözden geçirin.
+2. `start --sid C4Q` → çalıştırma numarası, ör. `1`.
+3. **Ön hazırlık:** `advance 1`. Snapshot'lar alınır, RFC tabloları R3trans ile dışa alınır. Elle yapılacak adımda durur: talimatı uygulayın, `done 1 spnego pre`, tekrar `advance 1`. Bitince durum **Restore bekleniyor** olur.
+4. DB restore'u ayrı araçla yapın, sonra `confirm-restore 1`.
+5. **Post process:** `advance 1`. Sistem ayakta mı kontrol edilir, snapshot'lar yeniden okunup karşılaştırılır, SECSTORE temizliğinden sonra RFC tabloları geri yüklenir. Elle yapılacak adımları `done` ile onaylayın.
+6. **Kontrol:** RFC tabloları öncesiyle karşılaştırılır; fark varsa adım `failed` olur: `diff 1 rfc_tablolari` ile inceleyin, düzeltip `retry 1 rfc_tablolari check` ve `advance 1`.
+7. Durum **Tamamlandı** olduğunda `status 1` ile son durumu kaydedin.
+
+Bir adım başarısız olursa akış durur; sebebi giderip `retry`, gerekirse gerekçeyle `skip` kullanın. `advance` kaldığı yerden devam eder; yarıda kesilen adım "yarıda kesildi" mesajıyla `failed` olur ve `retry` ile yeniden denenir.

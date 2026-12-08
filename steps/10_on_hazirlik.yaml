@@ -1,0 +1,150 @@
+# Ön hazırlık: restore öncesi kayıtlar. Snapshot adımları Post process'te (rfc_tablolari Kontrol'de)
+# yeniden okunur ve öncesiyle karşılaştırılır.
+steps:
+  - id: sistem_ayakta
+    title: Sistem ayakta mı (sapcontrol)
+    type: check
+    phases: [pre, post]
+    params:
+      command: sapcontrol -nr {instance_no} -function GetProcessList
+      expect_exit: 3
+
+  - id: versiyonlar
+    title: Versiyonlar
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: CVERS, keys: [COMPONENT]}
+
+  - id: ldap
+    title: LDAP
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: LDAPSERVER, keys: []}  # Faz 0'da doğrulanacak
+        - {name: LDAPGATEW, keys: []}  # Faz 0'da doğrulanacak
+
+  - id: zbct_systems
+    title: ZBCT_SYSTEMS
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: ZBCT_SYSTEMS, keys: []}
+
+  - id: httpurlloc
+    title: HTTPURLLOC
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: HTTPURLLOC, keys: []}
+
+  - id: stms
+    title: STMS
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: TMSCSYS, keys: []}  # Faz 0'da doğrulanacak
+        - {name: TMSCDOM, keys: []}  # Faz 0'da doğrulanacak
+
+  - id: rsa1_source_system
+    title: RSA1 source system
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: RSBASIDOC, keys: []}  # Faz 0'da doğrulanacak
+        - {name: RSLOGSYSDEST, keys: []}  # Faz 0'da doğrulanacak
+
+  - id: rz12_logon_grup
+    title: RZ12 logon grupları
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: RZLLITAB, keys: []}  # Faz 0'da doğrulanacak
+
+  - id: al11_dizinler
+    title: AL11 dizinleri
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: USER_DIR, keys: []}  # Faz 0'da doğrulanacak
+
+  - id: dbcon
+    title: DBCON bağlantıları
+    type: snapshot
+    phases: [pre, post]
+    params:
+      tables:
+        - {name: DBCON, keys: [CON_NAME], mask: [PASSWORD]}
+
+  - id: rfc_tablolari
+    title: RFC tabloları (import sonrası öncesiyle aynı mı)
+    type: snapshot
+    phases: [pre, check]
+    params:
+      expect_no_diff: true
+      tables:
+        - {name: RFCDES, keys: [RFCDEST]}
+        - {name: RFCDOC, keys: []}
+        - {name: RFCDESSECU, keys: []}
+        - {name: RFCATTRIB, keys: []}
+        - {name: RFCCHECK, keys: []}
+        - {name: RFCGO, keys: []}
+        - {name: RFCTA, keys: []}
+        - {name: RFCCMC, keys: []}
+        - {name: RFCSTXTAB, keys: []}
+        - {name: RFCSYSACL, keys: []}
+        - {name: RFCTRUST, keys: []}
+        - {name: RFCTYPE, keys: []}
+
+  # R3trans ile tablo düzeyinde export/import: Faz 0'da doğrulanacak
+  - id: rfc_export
+    title: RFC tablolarını dışa al (R3trans)
+    type: export
+    phases: [pre]
+    params:
+      name: rfc
+      tables: [RFCDES, RFCDOC, RFCDESSECU, RFCATTRIB, RFCCHECK, RFCGO,
+               RFCTA, RFCCMC, RFCSTXTAB, RFCSYSACL, RFCTRUST, RFCTYPE]
+
+  - id: spnego
+    title: SPNEGO
+    type: manual
+    phases: [pre]
+    params:
+      instructions: SPNEGO işlem kodunda mevcut konfigürasyonu kaydedin (ekran görüntüsü ya da dışa alma).
+
+  - id: strustsso2
+    title: STRUSTSSO2 sertifika listesi
+    type: manual
+    phases: [pre]
+    params:
+      instructions: STRUSTSSO2 işlem kodunda sertifika listesini kaydedin.
+
+  - id: saml2_export
+    title: SAML2 dışa alma
+    type: manual
+    phases: [pre]
+    params:
+      instructions: SAML2 işlem kodunda konfigürasyonu ve metadata'yı dışa alın.
+
+  - id: uconcockpit
+    title: UCONCOCKPIT
+    type: manual
+    phases: [pre]
+    params:
+      instructions: UCONCOCKPIT işlem kodunda mevcut ayarları kaydedin.
+
+  - id: papm
+    title: PAPM
+    type: manual
+    phases: [pre]
+    params:
+      instructions: PAPM'de refresh öncesi kontrolü yapın ve sonucu kaydedin.

@@ -1,0 +1,13 @@
+# Örnek envanter. Kullanmak için inventory/<SID>.yaml olarak kopyalayıp değerleri doldurun.
+# Parola yazılmaz: SSH anahtar dosyasının yolu ve hdbuserstore anahtarının adı verilir.
+sid: XYZ
+host: ornek-host
+instance_no: "00"
+schema: SAPHANADB
+client: "100"
+ssh_user: xyzadm
+ssh_key: /home/ornek/.ssh/ornek_anahtar
+hdb_key: ORNEKKEY
+work_dir: /tmp/sap-refresh
+neighbors: [C4Q, C4R, C4S, B4Q]
+forbidden_sids: [PRD]
