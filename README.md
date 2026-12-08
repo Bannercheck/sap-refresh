@@ -15,6 +15,10 @@ python -m pytest -q
 
 Envanter: `inventory/ORNEK.yaml` dosyasını `inventory/<SID>.yaml` olarak kopyalayıp değerleri doldurun (host, instance no, şema, client, `<sid>adm` kullanıcısı, SSH anahtar dosyasının yolu, `hdbuserstore` anahtarının adı, çalışma dizini, komşu sistemler, yasak SID listesi). Depoya gerçek host ya da anahtar koymayın.
 
+> **Uyarı — `work_dir`:** R3trans export dosyası (`.dat`) bu dizine yazılır ve restore boyunca RFC tablolarının **tek kopyasıdır**. `work_dir`, sunucu yeniden başlatıldığında ve DB restore sırasında silinmeyen kalıcı bir dizin olmalıdır (ör. `/usr/sap/<SID>/refresh`). `/tmp` ve `/var/tmp` altındaki dizinler envanter yüklenirken reddedilir.
+
+Gerçek envanter dosyaları (`inventory/*.yaml`) `.gitignore` ile depo dışında tutulur; yalnızca `inventory/ORNEK.yaml` depodadır.
+
 Adım kataloğu `steps/*.yaml` dosyalarındadır; dosyalar ad sırasıyla, adımlar dosya içindeki sırayla çalışır. `# Faz 0'da doğrulanacak` yorumlu tablolar pilot sistemde henüz doğrulanmamıştır.
 
 ## Komutlar
