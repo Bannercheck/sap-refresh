@@ -84,15 +84,14 @@ steps:
       tables:
         - {name: DBCON, keys: [CON_NAME], mask: [PASSWORD]}
 
-  # Faz 0'da doğrulanacak: parametre adı kullanıcıdan bekleniyor (PARAMETRE_ADI yerine yazılacak).
+  # Faz 0'da doğrulanacak: sappfpar çıktı biçimi (yalnızca değer satırı mı) pilotta doğrulanacak.
   - id: cors_parametre
     title: CORS parametresi
     type: capture
     phases: [pre, check]
-    enabled: false
     params:
       expect_no_diff: true
-      command: "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL PARAMETRE_ADI"
+      command: "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL icf/cors_enabled"
 
   - id: rfc_tablolari
     title: RFC tabloları (import sonrası öncesiyle aynı mı)

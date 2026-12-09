@@ -9,3 +9,22 @@
 {% macro icon(name, cls="icon") -%}
 <svg class="{{ cls }}" width="20" height="20" aria-hidden="true" focusable="false"><use href="/static/icons.svg#{{ name }}"></use></svg>
 {%- endmacro %}
+
+{% macro notices(items) -%}
+{%- for msg in items %}
+<p class="flash flash-success">{{ icon("st-ok") }}<span>{{ msg }}</span></p>
+{%- endfor %}
+{%- endmacro %}
+
+{% macro field(name, label, value="", error=None, hint=None, type="text", attrs="", input_name=None) -%}
+<p class="field">
+  <label for="f-{{ name }}">{{ label }}</label>
+  {%- if hint %}
+  <span class="field-hint" id="f-{{ name }}-hint">{{ hint }}</span>
+  {%- endif %}
+  <input id="f-{{ name }}" name="{{ input_name or name }}" type="{{ type }}"{% if type != "password" %} value="{{ value }}"{% endif %}{% if error %} aria-invalid="true" aria-describedby="f-{{ name }}-error"{% elif hint %} aria-describedby="f-{{ name }}-hint"{% endif %} {{ attrs|safe }}>
+  {%- if error %}
+  <span class="field-error" id="f-{{ name }}-error">{{ icon("st-failed") }}<span>{{ error }}</span></span>
+  {%- endif %}
+</p>
+{%- endmacro %}

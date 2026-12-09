@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, field, notices as show_notices %}
+{% set hints = {
+  "sid": "3 karakter, büyük harfle başlar (ör. C4Q)",
+  "instance_no": "2 rakam (ör. 00)",
+  "client": "3 rakam (ör. 100)",
+  "schema": "ör. SAPHANADB",
+  "ssh_user": "<sid>adm kullanıcısı (küçük harf)",
+  "hdb_key": "hdbuserstore anahtarının adı; parola girilmez",
+  "work_dir": "Kalıcı dizin; /tmp ve /var/tmp kabul edilmez",
+  "neighbors": "Virgülle ayrılmış, ör. C4Q, C4R",
+  "forbidden_sids": "Virgülle ayrılmış, ör. PRD",
+} %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
+{% block content %}
+<h1>{% if mode == "new" %}Sistem ekle{% else %}Sistem: <span class="sid">{{ sid }}</span>{% endif %}</h1>
+<p class="back-link"><a class="btn btn-ghost" href="/systems">{{ icon("i-back") }}<span>Sistemlere dön</span></a>{% if mode == "edit" %} <a class="btn btn-ghost" href="/plan/{{ sid }}">{{ icon("i-terminal") }}<span>Komut dökümü</span></a>{% endif %}</p>
+
+<section class="panel system-form-panel" aria-labelledby="inv-heading">
+  <h2 id="inv-heading">Envanter</h2>
+  {% if mode == "edit" and open_runs %}
+  <p class="note" id="open-run-note">{{ icon("i-info") }}<span>Tamamlanmamış çalıştırma var (No {{ open_runs|join(", ") }}): çalıştırma tamamlanana kadar yalnızca Komşu sistemler değiştirilebilir; diğer alanlar salt okunur.</span></p>
+  {% endif %}
+  {% set locked = mode == "edit" and open_runs %}
+  <form class="system-form" method="post" action="{% if mode == 'new' %}/systems/new{% else %}/systems/{{ sid }}{% endif %}" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form-grid">
+    {% for name in form_fields %}
+      {{ field(name, labels[name], values.get(name, ""), field_errors.get(name), hints.get(name),
+               attrs='autocomplete="off" autocapitalize="none" spellcheck="false"'
+                     ~ (' readonly' if locked and name not in editable_while_open else '')) }}
+    {% endfor %}
+    </div>
+    <p class="field-hint">SSH anahtar dosyası sorulmaz: araç <code>&lt;data&gt;/keys/&lt;SID&gt;_ed25519</code> olarak belirler.</p>
+    <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-save") }}<span>{% if mode == "new" %}Ekle{% else %}Kaydet{% endif %}</span></button></p>
+  </form>
+</section>
+{% if mode == "edit" and conn %}
+{% macro result_band(name) -%}
+{%- if result and result.action == name %}
+<div class="flash {% if result.ok %}flash-success{% else %}flash-error{% endif %} connect-result" role="{% if result.ok %}status{% else %}alert{% endif %}">
+  {{ icon("st-ok" if result.ok else "st-failed") }}
+  <div>
+    <p>{{ result.message }}</p>
+    {%- if result.lines %}
+    <ul class="check-lines">
+      {%- for line in result.lines %}
+      <li class="check-line {{ 'ok' if line.ok else 'failed' }}">{{ icon("st-ok" if line.ok else "st-failed") }}<span><strong>{{ line.name }}:</strong> {{ "tamam" if line.ok else "hata" }} – {{ line.text }}</span></li>
+      {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- if result.manual %}
+    <p>Sunucuda <span class="sid">{{ values.ssh_user }}</span> kullanıcısıyla kendiniz çalıştırın (parolayı hdbuserstore sorar):</p>
+    <pre class="manual-command"><code>{{ result.manual }}</code></pre>
+    {%- endif %}
+  </div>
+</div>
+{%- endif %}
+{%- endmacro %}
+{% macro target(id) -%}
+<p class="connect-target" id="{{ id }}">{{ icon("i-plug") }}<span><strong>Bağlanılacak:</strong> <code>{{ values.ssh_user }}@{{ conn.host }}</code><br><strong>Onaylı parmak izi:</strong> {% if conn.known_fp %}<code>{{ conn.known_fp }}</code>{% else %}onaylanmadı (önce 1. adım){% endif %}</span></p>
+{%- endmacro %}
+<section class="panel connect-panel" aria-labelledby="connect-heading">
+  <h2 id="connect-heading">Bağlantı kurulumu</h2>
+  <p class="field-hint">Parolalar yalnızca o istekte kullanılır; saklanmaz, işlem kaydına ve log'a yazılmaz.</p>
+
+  <section class="connect-step" aria-labelledby="fp-heading">
+    <h3 id="fp-heading">{{ icon("i-shield") }}<span>1. Sunucu parmak izi</span></h3>
+    {% if conn.known_fp %}
+    <p class="connect-state ok">{{ icon("st-ok") }}<span>Parmak izi onaylı ({{ conn.host }}): <code>{{ conn.known_fp }}</code></span></p>
+    {% else %}
+    <p class="connect-state">{{ icon("i-info") }}<span>Parmak izi onaylanmadı ({{ conn.host }}): onaylanmadan parola ile de anahtarla da bağlanılmaz.</span></p>
+    {% endif %}
+    {{ result_band("fp") }}
+    {% if result and result.changed %}
+    <form class="action-form connect-form key-changed" method="post" action="/systems/{{ sid }}/fingerprint/replace">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="fingerprint" value="{{ result.changed.new }}">
+      <input type="hidden" name="old_fingerprint" value="{{ result.changed.old }}">
+      <p class="fingerprint">Kayıtlı parmak izi: <code>{{ result.changed.old }}</code></p>
+      <p class="fingerprint">Sunucunun şu anki parmak izi: <code>{{ result.changed.new }}</code></p>
+      <p class="field-hint">Yalnızca sunucu yöneticisi anahtarın değiştiğini doğruladıysa değiştirin; eski kayıt silinir, yenisi yazılır.</p>
+      <p class="form-actions"><button class="btn btn-danger" type="submit">{{ icon("i-shield") }}<span>Sunucu anahtarı değişti: değiştir</span></button></p>
+    </form>
+    {% endif %}
+    {% if fetched_fp %}
+    <form class="action-form connect-form" method="post" action="/systems/{{ sid }}/fingerprint/confirm">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="fingerprint" value="{{ fetched_fp }}">
+      <p class="fingerprint">SHA256 parmak izi: <code>{{ fetched_fp }}</code></p>
+      <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-check") }}<span>Onayla</span></button></p>
+    </form>
+    {% else %}
+    <form class="action-form" method="post" action="/systems/{{ sid }}/fingerprint">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <p class="form-actions"><button class="btn" type="submit">{{ icon("i-shield") }}<span>{% if conn.known_fp %}Parmak izini yeniden getir{% else %}Parmak izini getir{% endif %}</span></button></p>
+    </form>
+    {% endif %}
+  </section>
+
+  <section class="connect-step" aria-labelledby="ssh-heading">
+    <h3 id="ssh-heading">{{ icon("i-key") }}<span>2. SSH anahtarını kur</span></h3>
+    <p class="field-hint">Anahtar yoksa ed25519 çifti üretilir (<code>{{ conn.key_path }}</code>); açık anahtar <span class="sid">{{ values.ssh_user }}</span> kullanıcısının <code>~/.ssh/authorized_keys</code> dosyasına bir kez eklenir.{% if conn.key_exists %} Anahtar dosyası var.{% endif %}</p>
+    {% if conn.inventory_key_differs %}
+    <p class="note">{{ icon("i-info") }}<span>Envanterdeki ssh_key farklı bir dosyayı gösteriyor; envanteri kaydedince bu anahtar kullanılır.</span></p>
+    {% endif %}
+    {{ result_band("ssh") }}
+    <form class="action-form connect-form" method="post" action="/systems/{{ sid }}/ssh-key">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {{ target("ssh-target") }}
+      {{ field("ssh_password", "SSH parolası (" ~ values.ssh_user ~ ")", type="password", attrs='autocomplete="off" required aria-describedby="ssh-target"', input_name="password") }}
+      <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-key") }}<span>SSH anahtarını kur</span></button></p>
+    </form>
+  </section>
+
+  <section class="connect-step" aria-labelledby="hana-heading">
+    <h3 id="hana-heading">{{ icon("i-db") }}<span>3. HANA anahtarını kur</span></h3>
+    <p class="field-hint">Sunucuda <code>hdbuserstore SET {{ conn.hdb_key }} &lt;host:port&gt; &lt;kullanıcı&gt;</code> çalıştırılır; parola komut satırına değil, standart girdiye yazılır.</p>
+    {{ result_band("hana") }}
+    <form class="action-form connect-form" method="post" action="/systems/{{ sid }}/hana-key" novalidate>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="form-grid">
+        {{ field("db_user", "DB kullanıcısı", hana.db_user, hana.get("errors", {}).get("db_user"), "Test için SYSTEM; kalıcı kullanım için salt okunur kullanıcı", attrs='autocomplete="off" autocapitalize="none" spellcheck="false"') }}
+        {{ field("hostport", "host:port", hana.hostport, hana.get("errors", {}).get("hostport"), "ör. hana01.ornek:30015", attrs='autocomplete="off" autocapitalize="none" spellcheck="false"') }}
+      </div>
+      {{ target("hana-target") }}
+      {{ field("hana_password", "DB parolası", type="password", attrs='autocomplete="off" aria-describedby="hana-target"', input_name="password") }}
+      <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-db") }}<span>HANA anahtarını kur</span></button></p>
+    </form>
+  </section>
+
+  <section class="connect-step" aria-labelledby="test-heading">
+    <h3 id="test-heading">{{ icon("i-plug") }}<span>4. Bağlantıyı sına</span></h3>
+    <p class="field-hint">Anahtarla bağlanır; <code>sapcontrol -nr {{ values.instance_no }} -function GetProcessList</code> ve <code>hdbsql -U {{ conn.hdb_key }} SELECT 1 FROM DUMMY</code> çalıştırılır.</p>
+    {{ result_band("test") }}
+    <form class="action-form" method="post" action="/systems/{{ sid }}/test">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <p class="form-actions"><button class="btn" type="submit">{{ icon("i-plug") }}<span>Bağlantıyı sına</span></button></p>
+    </form>
+  </section>
+</section>
+{% endif %}
+{% endblock %}

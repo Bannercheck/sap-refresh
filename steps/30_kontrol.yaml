@@ -7,3 +7,12 @@ steps:
     params:
       instructions: SM59 işlem kodunda C4Q, C4R, C4S ve B4Q bağlantılarının bağlantı testini çalıştırın.
       show: [rfc_tablolari]
+
+  # Faz 0'da doğrulanacak: sappfpar çıktısının yalnızca değer satırı olduğu varsayılır.
+  - id: cors_enabled_kontrol
+    title: CORS parametresi 1 mi (icf/cors_enabled)
+    type: check
+    phases: [check]
+    params:
+      command: "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL icf/cors_enabled"
+      expect_regex: '(?m)^1\s*$'

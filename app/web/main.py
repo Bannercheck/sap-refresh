@@ -1,27 +1,30 @@
 """Web arayüzü (FastAPI + Jinja2): giriş, çıkış, görüntüleme ve çalıştırma işlemleri.
 
 Durum değiştiren her istek POST'tur ve CSRF belirteci ister (`require_csrf`). Girişsiz
-istekler `/login`'e yönlenir; yalnızca `/login` ve `/static/*` girişsiz açıktır.
+istekler `/login`'e yönlenir; yalnızca `/login`, `/healthz` ve `/static/*` girişsiz açıktır.
 `advance` arka planda (`Worker`) yürür; diğer işlemler senkrondur. İşlem hataları 500 değil,
 çalıştırma sayfasında tek kullanımlık, oturuma bağlı bir hata bandıdır (`FlashStore`).
 """
 
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
 import threading
-from datetime import datetime, timezone
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
+from app.connect import UNREADABLE, ConnectError, Connector, hana_input_errors
 from app.engine.catalog import ID_RE, PHASES
 from app.engine.engine import LOCKED, Engine, EngineError
 from app.engine.inventory import System
@@ -29,8 +32,11 @@ from app.engine.runner import Runner, SSHRunner
 from app.engine.store import RUN_STATES, RunRow, Store
 from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, build_engine,
                          list_sids, load_catalog_safe, load_system_for, open_store, read_diff,
-                         read_pre)
+                         read_pre, with_known_hosts)
 from app.steps import HANDLERS
+from app.systems import (EDITABLE_WHILE_OPEN, FIELD_LABELS, FORM_FIELDS, SystemFormError,
+                         add_system, clean_form, form_from_system, open_runs, update_system)
+from app.version import get_version
 from app.web.auth import authenticate
 from app.web.webdb import WebDb
 from app.web.worker import Worker
@@ -64,7 +70,27 @@ ACTION_NAMES = {
     "done": "Tamamlandı işaretlendi",
     "retry": "Tekrar denendi",
     "skip": "Atlandı",
+    "system_add": "Sistem eklendi",
+    "system_edit": "Sistem düzenlendi",
+    "known_host_add": "Parmak izi onaylandı",
+    "known_host_add_error": "Parmak izi onayı hatası",
+    "known_host_replace": "Sunucu anahtarı değiştirildi",
+    "known_host_replace_error": "Sunucu anahtarı değiştirme hatası",
+    "fingerprint_fetch": "Parmak izi getirildi",
+    "fingerprint_fetch_error": "Parmak izi getirme hatası",
+    "ssh_key_install": "SSH anahtarı kuruldu",
+    "ssh_key_install_error": "SSH anahtarı kurulum hatası",
+    "hdb_key_install": "HANA anahtarı kuruldu",
+    "hdb_key_install_error": "HANA anahtarı kurulum hatası",
+    "connection_test": "Bağlantı sınandı",
+    "connection_test_error": "Bağlantı sınaması hatası",
 }
+CONNECT_LIMIT = 10  # kullanıcı başına, CONNECT_WINDOW içinde en çok bağlantı işlemi
+CONNECT_WINDOW = timedelta(minutes=1)
+RATE_LIMITED = (f"Çok fazla bağlantı denemesi: dakikada en çok {CONNECT_LIMIT}; "
+                "biraz bekleyip yeniden deneyin")
+HOST_CHANGE_WINDOW = timedelta(hours=24)
+_EDIT_DETAIL_RE = re.compile(r"^(?:(\S+) -> )?(\S+): (.*)$")
 ADVANCEABLE = ("PRE", "POST", "CHECK")
 # Geçerli faz: yalnızca bu fazdaki bekleyen (pending) adım atlanabilir. WAIT_RESTORE ve
 # DONE'da geçerli faz yok. failed/waiting adımlar her durumda atlanabilir.
@@ -93,11 +119,30 @@ templates.env.filters["fmt_time"] = _fmt_time
 templates.env.globals.update(state_names=STATE_NAMES, phase_names=PHASE_NAMES,
                              step_status_names=STEP_STATUS_NAMES, run_states=RUN_STATES,
                              action_names=ACTION_NAMES, advanceable=ADVANCEABLE,
-                             locked_message=LOCKED)
+                             locked_message=LOCKED, app_version=get_version())
 
 
 class LoginRequired(Exception):
     pass
+
+
+class RateLimiter:
+    """Kullanıcı başına kayan pencere: `window` içinde en çok `limit` işlem (bellekte)."""
+
+    def __init__(self, limit: int, window: timedelta):
+        self.limit, self.window = limit, window
+        self._seen: dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, user: str, now: datetime) -> bool:
+        with self._lock:
+            times = self._seen.setdefault(user, deque())
+            while times and now - times[0] >= self.window:
+                times.popleft()
+            if len(times) >= self.limit:
+                return False
+            times.append(now)
+            return True
 
 
 class FlashStore:
@@ -125,6 +170,16 @@ def _render(request: Request, name: str, context: dict | None = None,
     ctx.update(context or {})
     return templates.TemplateResponse(request, name, ctx, status_code=status_code,
                                       headers=headers)
+
+
+def _is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)  # ::ffff:127.0.0.1
+    return (mapped or ip).is_loopback
 
 
 def _same(a: str | None, b: str | None) -> bool:
@@ -292,9 +347,13 @@ def _diff_tables(diff: dict) -> list[dict]:
 # --- uygulama ---
 
 def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRunner,
-               secure_cookies: bool = True, now: Callable[[], datetime] = _utcnow) -> FastAPI:
+               secure_cookies: bool = True, now: Callable[[], datetime] = _utcnow,
+               connector: Connector | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     Path(paths.data).mkdir(parents=True, exist_ok=True)
+    runner_factory = with_known_hosts(runner_factory, paths)
+    app.state.connector = connector or Connector(known_hosts=paths.known_hosts,
+                                                 keys_dir=paths.keys)
     app.state.paths = paths
     app.state.runner_factory = runner_factory
     app.state.secure_cookies = secure_cookies
@@ -303,6 +362,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.store = open_store(paths)
     app.state.worker = Worker(paths, runner_factory, app.state.webdb)
     app.state.flash = FlashStore()
+    app.state.notice = FlashStore()  # tek kullanımlık başarı bandı
+    app.state.limiter = RateLimiter(CONNECT_LIMIT, CONNECT_WINDOW)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -328,6 +389,14 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                                               "message": "Sayfa bulunamadı"}, status_code=404)
 
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
+
+    @app.get("/healthz")
+    def healthz(request: Request):
+        """Girişsiz. Sürüm yalnızca loopback istemciye (güncelleyicinin sağlık denetimi);
+        diğerlerine yalnızca durum."""
+        if _is_loopback(request):
+            return JSONResponse({"status": "ok", "version": get_version()})
+        return JSONResponse({"status": "ok"})
 
     # --- giriş ve çıkış ---
 
@@ -559,5 +628,270 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
             return back(run.id)
         return engine_action(request, run, user, "skip", f"{step} ({phase}): {reason}",
                              lambda e: e.skip(run.id, step, phase, reason))
+
+    # --- sistemler ---
+
+    def system_page(request: Request, *, mode: str, values: dict, errors: dict | None = None,
+                    sid: str | None = None, status_code: int = 200, extra: dict | None = None
+                    ) -> Response:
+        title = "Sistem ekle" if mode == "new" else f"Sistem: {sid}"
+        ctx = {"title": title, "mode": mode, "sid": sid, "values": values,
+               "field_errors": errors or {}, "labels": FIELD_LABELS, "form_fields": FORM_FIELDS,
+               "editable_while_open": EDITABLE_WHILE_OPEN,
+               "notices": app.state.notice.pop(_flash_key(request)),
+               "errors": (["Kaydedilmedi: işaretli alanları düzeltin"] if errors else [])
+               + app.state.flash.pop(_flash_key(request))}
+        if mode == "edit":
+            ctx.update(open_runs=open_runs(paths, sid), conn=connection_state(sid), result=None,
+                       fetched_fp=None, hana={"db_user": "", "hostport": ""})
+            change = host_change(sid)
+            if change:
+                ctx["warnings"] = [
+                    f"Host son 24 saatte değiştirildi: {change.user}, {_fmt_time(change.at)}. "
+                    "Parola girmeden önce bağlanılacak sunucuyu doğrulayın; eski sunucudaki "
+                    "authorized_keys satırı elle silinmeli."]
+        ctx.update(extra or {})
+        return _render(request, "system_form.html", ctx, status_code=status_code)
+
+    def host_change(sid: str):
+        """Son 24 saatte bu sistemin host'unu değiştiren en yeni system_edit kaydı (yoksa None)."""
+        since = app.state.now() - HOST_CHANGE_WINDOW
+        for a in app.state.webdb.audit_rows(limit=_AUDIT_LIMIT):
+            if a.action != "system_edit":
+                continue
+            try:
+                if datetime.fromisoformat(a.at) < since:
+                    return None  # kayıtlar yeniden eskiye
+            except ValueError:
+                continue
+            m = _EDIT_DETAIL_RE.match(a.detail)
+            if m and m.group(2) == sid and "host" in m.group(3).split(", "):
+                return a
+        return None
+
+    def form_values(form) -> dict:
+        return clean_form({k: v for k, v in form.items() if isinstance(v, str)})
+
+    @app.get("/systems")
+    def systems(request: Request, user: str = Depends(require_user)):
+        items, errors = [], []
+        for sid in list_sids(paths):
+            try:
+                items.append(load_system_for(paths, sid))
+            except ServiceError as exc:
+                errors.append(f"{sid}: {exc}")
+        return _render(request, "systems.html", {
+            "title": "Sistemler", "systems": items, "errors": errors,
+            "notices": app.state.notice.pop(_flash_key(request))})
+
+    @app.get("/systems/new")
+    def system_new(request: Request, user: str = Depends(require_user)):
+        return system_page(request, mode="new", values={k: "" for k in FORM_FIELDS})
+
+    @app.post("/systems/new")
+    async def system_add(request: Request, user: str = Depends(require_csrf)):
+        values = form_values(await request.form())
+        try:
+            system = add_system(paths, values)
+        except SystemFormError as exc:
+            return system_page(request, mode="new", values=values, errors=exc.errors,
+                               status_code=422)
+        app.state.webdb.audit(user, "system_add", None,
+                              f"{system.sid}: {', '.join(FORM_FIELDS)}")
+        app.state.notice.add(_flash_key(request), f"Sistem eklendi: {system.sid}")
+        return RedirectResponse(f"/systems/{system.sid}", status_code=303)
+
+    def existing_system(sid: str) -> System:
+        try:
+            return load_system_for(paths, sid)
+        except ServiceError:
+            raise HTTPException(404, f"Sistem bulunamadı: {sid}") from None
+
+    @app.get("/systems/{sid}")
+    def system_edit(request: Request, sid: str, user: str = Depends(require_user)):
+        system = existing_system(sid)
+        return system_page(request, mode="edit", sid=system.sid,
+                           values=form_from_system(system))
+
+    @app.post("/systems/{sid}")
+    async def system_update(request: Request, sid: str, user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        values = form_values(await request.form())
+        try:
+            new, changed = update_system(paths, system.sid, values)
+        except LookupError:
+            raise HTTPException(404, f"Sistem bulunamadı: {sid}") from None
+        except SystemFormError as exc:
+            return system_page(request, mode="edit", sid=system.sid, values=values,
+                               errors=exc.errors, status_code=422)
+        detail = f"{system.sid}: {', '.join(changed) or 'değişiklik yok'}"
+        if new.sid != system.sid:
+            detail = f"{system.sid} -> {new.sid}: {', '.join(changed)}"
+        app.state.webdb.audit(user, "system_edit", None, detail)
+        app.state.notice.add(_flash_key(request), f"Kaydedildi: {new.sid}")
+        if new.host != system.host:
+            forget_host(system.host)
+            app.state.notice.add(_flash_key(request), (
+                f"Host değişti ({system.host} -> {new.host}): yeni sunucunun parmak izini "
+                f"onaylayın; eski sunucudaki ({system.host}) authorized_keys satırı elle "
+                "silinmeli."))
+        return RedirectResponse(f"/systems/{new.sid}", status_code=303)
+
+    # --- bağlantı kurulumu ---
+
+    def forget_host(host: str) -> None:
+        """Host değişince eski host'un onayı silinir; başka bir sistem aynı host'u
+        kullanıyorsa onun onayı korunur."""
+        for other in list_sids(paths):
+            try:
+                if load_system_for(paths, other).host == host:
+                    return
+            except ServiceError:
+                continue
+        app.state.connector.forget(host)
+
+    def attempt(user: str, system: System, action: str, call: Callable,
+                ok_detail: str | Callable = ""):
+        """Bağlantı işlemi: hız sınırı, sonra çağrı; başarı da hata da işlem kaydına yazılır
+        (kullanıcı, SID, host, sonuç; parola yok). Döner: (değer, hata, durum kodu)."""
+        who = f"{system.sid} {system.host}"
+        if not app.state.limiter.allow(user, app.state.now()):
+            app.state.webdb.audit(user, f"{action}_error", None, f"{who}: hata: hız sınırı")
+            return None, ConnectError(RATE_LIMITED), 429
+        try:
+            value = call()
+        except ConnectError as exc:
+            app.state.webdb.audit(user, f"{action}_error", None, f"{who}: hata: {exc}")
+            return None, exc, 200
+        detail = ok_detail(value) if callable(ok_detail) else ok_detail
+        app.state.webdb.audit(user, action, None, detail or f"{who}: tamam")
+        return value, None, 200
+
+    def connection_state(sid: str) -> dict:
+        c: Connector = app.state.connector
+        try:
+            system = load_system_for(paths, sid)
+        except ServiceError:
+            return {}
+        key = c.key_path(sid)
+        return {"host": system.host, "known_fp": c.known_fingerprint(system.host),
+                "key_exists": key.exists(), "key_path": str(key),
+                "inventory_key_differs": system.ssh_key != str(key),
+                "hdb_key": system.hdb_key}
+
+    def connect_page(request: Request, system: System, result: dict,
+                     status_code: int = 200) -> Response:
+        hana = {"db_user": "", "hostport": "", **result.pop("hana", {})}
+        return system_page(request, mode="edit", sid=system.sid,
+                           values=form_from_system(system), status_code=status_code,
+                           extra={"result": result, "hana": hana,
+                                  "fetched_fp": result.pop("fetched_fp", None)})
+
+    @app.post("/systems/{sid}/fingerprint")
+    def fingerprint_fetch(request: Request, sid: str, user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        c: Connector = app.state.connector
+        fp, err, code = attempt(user, system, "fingerprint_fetch",
+                                lambda: c.fetch_fingerprint(system.host))
+        if err:
+            return connect_page(request, system, {"action": "fp", "ok": False,
+                                                  "message": str(err)}, status_code=code)
+        known = c.known_fingerprint(system.host)
+        if known == fp:
+            return connect_page(request, system, {
+                "action": "fp", "ok": True,
+                "message": f"Parmak izi değişmedi: {fp}"})
+        if c.is_known(system.host):
+            return connect_page(request, system, {
+                "action": "fp", "ok": False, "changed": {"old": known or UNREADABLE, "new": fp},
+                "message": "Sunucu anahtarı değişti: sunucunun verdiği parmak izi kayıtlı "
+                           "olandan farklı. Sunucu yöneticisiyle doğrulamadan değiştirmeyin."})
+        return connect_page(request, system, {"action": "fp", "ok": True, "fetched_fp": fp,
+                                              "message": "Parmak izi getirildi; sunucu "
+                                              "yöneticisinden aldığınız değerle karşılaştırın"})
+
+    @app.post("/systems/{sid}/fingerprint/confirm")
+    def fingerprint_confirm(request: Request, sid: str, fingerprint: str = Form(""),
+                            user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        _, err, code = attempt(
+            user, system, "known_host_add",
+            lambda: app.state.connector.confirm_fingerprint(system.host, fingerprint),
+            f"{system.sid} {system.host}: tamam ({fingerprint})")
+        if err:
+            return connect_page(request, system, {"action": "fp", "ok": False,
+                                                  "message": str(err)}, status_code=code)
+        app.state.notice.add(_flash_key(request), f"Parmak izi onaylandı: {system.host}")
+        return RedirectResponse(f"/systems/{system.sid}", status_code=303)
+
+    @app.post("/systems/{sid}/fingerprint/replace")
+    def fingerprint_replace(request: Request, sid: str, fingerprint: str = Form(""),
+                            old_fingerprint: str = Form(""), user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        _, err, code = attempt(
+            user, system, "known_host_replace",
+            lambda: app.state.connector.replace_fingerprint(system.host, fingerprint,
+                                                            old_fingerprint),
+            f"{system.sid} {system.host}: {old_fingerprint} -> {fingerprint}")
+        if err:
+            return connect_page(request, system, {"action": "fp", "ok": False,
+                                                  "message": str(err)}, status_code=code)
+        app.state.notice.add(_flash_key(request),
+                             f"Sunucu anahtarı değiştirildi: {system.host} ({fingerprint})")
+        return RedirectResponse(f"/systems/{system.sid}", status_code=303)
+
+    @app.post("/systems/{sid}/ssh-key")
+    def ssh_key(request: Request, sid: str, password: str = Form(""),
+                user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        _, err, code = attempt(user, system, "ssh_key_install",
+                               lambda: app.state.connector.install_key(system, password))
+        if err:
+            return connect_page(request, system, {"action": "ssh", "ok": False,
+                                                  "message": str(err)}, status_code=code)
+        return connect_page(request, system, {
+            "action": "ssh", "ok": True,
+            "message": "SSH anahtarı kuruldu; anahtarla bağlantı sınandı"})
+
+    @app.post("/systems/{sid}/hana-key")
+    def hana_key(request: Request, sid: str, db_user: str = Form(""),
+                 hostport: str = Form(""), password: str = Form(""),
+                 user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        db_user, hostport = db_user.strip(), hostport.strip()
+        hana = {"db_user": db_user, "hostport": hostport}
+        errors = hana_input_errors(db_user, hostport)
+        if errors:
+            return connect_page(request, system, {
+                "action": "hana", "ok": False, "hana": {**hana, "errors": errors},
+                "message": "Kurulmadı: işaretli alanları düzeltin"}, status_code=422)
+        _, err, code = attempt(
+            user, system, "hdb_key_install",
+            lambda: app.state.connector.install_hdb_key(system, db_user, hostport, password),
+            f"{system.sid} {system.host}: tamam ({system.hdb_key} {hostport} {db_user})")
+        if err:
+            return connect_page(request, system, {"action": "hana", "ok": False, "hana": hana,
+                                                  "message": str(err),
+                                                  "manual": getattr(err, "manual", None)},
+                                status_code=code)
+        return connect_page(request, system, {"action": "hana", "ok": True, "hana": hana,
+                                              "message": f"HANA anahtarı kuruldu: "
+                                              f"{system.hdb_key}"})
+
+    @app.post("/systems/{sid}/test")
+    def connection_test(request: Request, sid: str, user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        failed = lambda lines: [line.name for line in lines if not line.ok]  # noqa: E731
+        lines, err, code = attempt(
+            user, system, "connection_test", lambda: app.state.connector.test(system),
+            lambda lines: f"{system.sid} {system.host}: "
+                          + (f"hata: {', '.join(failed(lines))}" if failed(lines) else "tamam"))
+        if err:
+            return connect_page(request, system, {"action": "test", "ok": False,
+                                                  "message": str(err)}, status_code=code)
+        ok = all(line.ok for line in lines)
+        return connect_page(request, system, {
+            "action": "test", "ok": ok, "lines": lines,
+            "message": "Bağlantı sınaması tamam" if ok else "Bağlantı sınamasında hata var"})
 
     return app

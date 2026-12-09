@@ -1,0 +1,23 @@
+#!/bin/bash
+# sap-refresh komut sarmalayıcısı. install.sh @...@ yer tutucularını doldurarak
+# <bin>/sap-refresh olarak kurar. Komutu kurulu sürümün Python'uyla, doğru dizinlerle ve
+# root ile çağrıldıysa servis kullanıcısı olarak çalıştırır.
+set -euo pipefail
+APP='@PREFIX@/current'
+STATE='@STATE_DIR@'
+SVC_USER='@SVC_USER@'
+
+export SAP_REFRESH_DATA="$STATE/data"
+export SAP_REFRESH_INVENTORY="$STATE/inventory"
+export SAP_REFRESH_STEPS="$APP/steps"
+PY="$APP/python/bin/python3"
+[[ -x $PY ]] || { echo "Hata: kurulu sürüm bulunamadı: $APP" >&2; exit 2; }
+
+cmd=("$PY" -I -X utf8 -m app.cli "$@")
+if [[ -n $SVC_USER && $(id -u) -eq 0 ]]; then
+  # Veri dosyaları servis kullanıcısına ait kalsın.
+  exec runuser -u "$SVC_USER" -- env SAP_REFRESH_DATA="$SAP_REFRESH_DATA" \
+    SAP_REFRESH_INVENTORY="$SAP_REFRESH_INVENTORY" SAP_REFRESH_STEPS="$SAP_REFRESH_STEPS" \
+    HOME="$STATE" "${cmd[@]}"
+fi
+exec "${cmd[@]}"

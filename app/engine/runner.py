@@ -3,6 +3,7 @@
 import asyncio
 import shlex
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Protocol
 
 import asyncssh
@@ -36,8 +37,31 @@ class FakeRunner:
 class SSHRunner:
     """Gerçek sisteme bağlanan tek çalıştırıcı. known_hosts denetimi açık kalır."""
 
-    def __init__(self, system: System):
+    def __init__(self, system: System, known_hosts: Path | None = None, port: int = 22):
         self._system = system
+        self._known_hosts_file = known_hosts
+        self._port = port
+
+    def _tool_file(self) -> Path | None:
+        path = self._known_hosts_file
+        return Path(path) if path is not None and Path(path).is_file() else None
+
+    def _known_hosts(self):
+        """Aracın known_hosts dosyası varsa YALNIZCA o (kullanıcının ~/.ssh/known_hosts'u
+        katılmaz); yoksa asyncssh varsayılanı (yalnızca ~/.ssh/known_hosts)."""
+        path = self._tool_file()
+        if path is None:
+            return ()
+        return asyncssh.read_known_hosts([str(path)])
+
+    def _options(self) -> dict:
+        """asyncssh.connect seçenekleri. Aracın known_hosts dosyası varken kullanıcının ssh
+        config'i ve agent'ı devreye girmez."""
+        opts = {"port": self._port, "username": self._system.ssh_user,
+                "client_keys": [self._system.ssh_key], "known_hosts": self._known_hosts()}
+        if self._tool_file() is not None:
+            opts.update(agent_path=None, config=[])
+        return opts
 
     def run(self, command: str, *, stdin: str | None = None) -> CommandResult:
         return asyncio.run(self._run(command, stdin))
@@ -46,8 +70,7 @@ class SSHRunner:
         # bash -lc: sidadm oturum ortamı (SAPSYSTEMNAME vb.) yüklensin.
         async with asyncssh.connect(
             self._system.host,
-            username=self._system.ssh_user,
-            client_keys=[self._system.ssh_key],
+            **self._options(),
         ) as conn:
             result = await conn.run(
                 f"bash -lc {shlex.quote(command)}", input=stdin, check=False

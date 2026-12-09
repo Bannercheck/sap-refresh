@@ -28,6 +28,8 @@ def make_runner(state):
     def respond(command, stdin):
         if command == "echo $SAPSYSTEMNAME":
             return CommandResult(0, "XYZ\n")
+        if command.startswith("sappfpar"):
+            return CommandResult(0, "1\n")
         if command.startswith("sapcontrol"):
             return CommandResult(3, "GREEN")
         if command.startswith("hdbsql"):

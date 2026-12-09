@@ -8,14 +8,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from app import cli_ops
+from app.dbschema import SchemaError
 from app.engine.catalog import CatalogError, StepDef, load_catalog
 from app.engine.engine import Engine, EngineError
 from app.engine.inventory import InventoryError, System
 from app.engine.runner import Runner, SSHRunner
 from app.engine.store import Store
-from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, load_system_for,
-                         open_store, read_diff)
+from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, list_sids,
+                         load_system_for, open_store, read_diff, with_known_hosts)
 from app.steps import HANDLERS
+from app.systems import FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system
 from app.web.auth import hash_password
 from app.web.webdb import WebDb
 
@@ -31,9 +34,12 @@ class CliError(Exception):
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m app.cli",
                                 description="SAP refresh ABAP adımları")
-    p.add_argument("--inventory", default="inventory", help="envanter dizini (<SID>.yaml)")
-    p.add_argument("--catalog", default="steps", help="adım kataloğu dizini")
-    p.add_argument("--data", default="data", help="durum ve kayıt dizini")
+    p.add_argument("--inventory", help="envanter dizini (<SID>.yaml; ortam: "
+                   "SAP_REFRESH_INVENTORY, varsayılan inventory)")
+    p.add_argument("--catalog", help="adım kataloğu dizini (ortam: SAP_REFRESH_STEPS, "
+                   "varsayılan steps)")
+    p.add_argument("--data", help="durum ve kayıt dizini (ortam: SAP_REFRESH_DATA, "
+                   "varsayılan data)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("plan", help="çalıştırmadan komut dökümü").add_argument("--sid", required=True)
@@ -64,11 +70,18 @@ def _parser() -> argparse.ArgumentParser:
     u.add_parser("passwd", help="parola değiştir (parola sorulur)").add_argument("name")
     u.add_parser("list", help="kullanıcıları listele")
 
+    sy = sub.add_parser("system", help="sistem envanteri").add_subparsers(
+        dest="system_command", required=True)
+    sy.add_parser("list", help="sistemleri listele")
+    sy.add_parser("add", help="sistem ekle (alanlar tek tek sorulur)")
+
     s = sub.add_parser("serve", help="web arayüzünü başlat")
     s.add_argument("--host", default=LOCALHOST, help=f"dinlenecek adres (varsayılan {LOCALHOST})")
     s.add_argument("--port", type=int, default=8080, help="port (varsayılan 8080)")
     s.add_argument("--insecure-cookies", action="store_true",
                    help=f"çerezlerde Secure bayrağı olmaz (yalnızca --host {LOCALHOST})")
+    cli_ops.add_tls_options(s)
+    cli_ops.add_commands(sub)
     return p
 
 
@@ -116,17 +129,40 @@ def _user(args, data: Path) -> int:
     return 0
 
 
+def _system(args, paths: Paths) -> int:
+    if args.system_command == "list":
+        for sid in list_sids(paths):
+            try:
+                s = load_system_for(paths, sid)
+                print(f"{s.sid}  {s.host}  instance {s.instance_no}  client {s.client}")
+            except ServiceError as exc:
+                print(f"{sid}  hatalı envanter: {exc}")
+        return 0
+    print("Yeni sistem (komşu ve yasak SID'ler virgülle ayrılır; parola sorulmaz)")
+    form = {name: input(f"{FIELD_LABELS[name]}: ") for name in FORM_FIELDS}
+    try:
+        system = add_system(paths, form)
+    except SystemFormError as exc:
+        raise CliError("Sistem eklenemedi: " + "; ".join(
+            f"{FIELD_LABELS.get(k, k)}: {v}" for k, v in exc.errors.items())) from None
+    print(f"Sistem eklendi: {system.sid} ({Path(paths.inventory) / (system.sid + '.yaml')})")
+    return 0
+
+
 def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> int:
-    if args.insecure_cookies and args.host != LOCALHOST:
-        raise CliError(f"--insecure-cookies yalnızca --host {LOCALHOST} ile kullanılır; "
-                       "düz HTTP ile ağa açılmaz")
+    try:
+        ssl = cli_ops.tls_options(args)
+    except cli_ops.OpsError as exc:
+        raise CliError(str(exc)) from None
     import uvicorn
 
     from app.web.main import create_app
 
     app = create_app(paths, runner_factory=runner_factory,
                      secure_cookies=not args.insecure_cookies)
-    uvicorn.run(app, host=args.host, port=args.port)
+    # proxy_headers=False: X-Forwarded-For/-Proto hiç dikkate alınmaz (istemci adresi /healthz
+    # loopback denetiminde kullanılır). Uygulama şemaya/mutlak URL'ye dayanmaz.
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False, **ssl)
     return 0
 
 
@@ -155,11 +191,21 @@ def _diff_lines(data: dict) -> list[str]:
 
 
 def _run(args, runner_factory: Callable[[System], Runner]) -> int:
-    paths = Paths(Path(args.inventory), Path(args.catalog), Path(args.data))
+    paths = cli_ops.resolve_paths(args)
+    runner_factory = with_known_hosts(runner_factory, paths)
     catalog_dir, data = paths.catalog, paths.data
+    try:
+        code = cli_ops.run(args, paths)
+    except cli_ops.OpsError as exc:
+        raise CliError(str(exc)) from None
+    if code is not None:
+        return code
 
     if args.command == "user":
         return _user(args, data)
+
+    if args.command == "system":
+        return _system(args, paths)
 
     if args.command == "serve":
         return _serve(args, paths, runner_factory)
@@ -246,7 +292,8 @@ def main(argv: list[str] | None = None,
         return exc.code if isinstance(exc.code, int) else 2
     try:
         return _run(args, runner_factory)
-    except (EngineError, InventoryError, CatalogError, ServiceError, CliError) as exc:
+    except (EngineError, InventoryError, CatalogError, ServiceError, CliError,
+            SchemaError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 2
 

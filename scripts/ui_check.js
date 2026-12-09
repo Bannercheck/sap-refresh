@@ -244,6 +244,9 @@ async function main() {
       ["diff", `/runs/${r.failed}/diff/rfc_tablolari`],
       ["report", `/runs/${r.done}/report`],
       ["audit", `/runs/${r.done}/audit`],
+      ["systems", "/systems"],
+      ["system-new", "/systems/new"],
+      ["system-edit", `/systems/${demo.sid}`],
     ];
     browser = await chromium.launch();
     for (const width of WIDTHS) {
@@ -253,10 +256,15 @@ async function main() {
         const page = await ctx.newPage();
         const errors = [];
         page.on("console", (m) => { if (m.type() === "error") errors.push(m.text().slice(0, 200)); });
-        const check = async (name, url) => {
+        // expectStatus: sayfanın bilerek döndüğü HTTP durumu (ör. hatalı form 422); tarayıcının
+        // bu durum için yazdığı konsol satırı ihlal sayılmaz.
+        const check = async (name, url, expectStatus) => {
           if (url) await page.goto(base + url, { waitUntil: "networkidle" });
           const found = await page.evaluate(audit);
-          for (const e of errors.splice(0)) found.push(`konsol hatası: ${e}`);
+          for (const e of errors.splice(0)) {
+            if (expectStatus && e.includes(`status of ${expectStatus} `)) continue;
+            found.push(`konsol hatası: ${e}`);
+          }
           const file = path.join(args.out, `${name}-${width}-${scheme}.png`);
           // caret: "initial": Playwright imleci satır içi stille gizler; CSP bunu engeller ve
           // htmx yoklaması bu stili kopyaladığında konsola sahte CSP hatası düşer.
@@ -283,6 +291,25 @@ async function main() {
           });
           if (opened) await check(`${name}-details`);
         }
+        // Hatalı form: geçersiz değerlerle gönderilir; alan bazında hatalar ve korunan değerler.
+        await page.goto(`${base}/systems/new`, { waitUntil: "networkidle" });
+        await page.fill("#f-sid", "x1");
+        await page.fill("#f-host", "kötü host");
+        await page.fill("#f-client", "1");
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form.system-form button[type=submit]")]);
+        await check("system-new-errors", null, 422);
+        // Bağlantı kurulumu: hatalı HANA girdisi (alan bazında hata) ve onaysız host'ta sınama
+        // (hata bandı). Demo sunucu hiçbir host'a bağlanmaz: ikisi de bağlantıdan önce durur.
+        await page.goto(`${base}/systems/${demo.sid}`, { waitUntil: "networkidle" });
+        await page.fill("#f-db_user", "SYSTEM;id");
+        await page.fill("#f-hostport", "hana01");
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form[action$='/hana-key'] button[type=submit]")]);
+        await check("system-hana-errors", null, 422);
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form[action$='/test'] button[type=submit]")]);
+        await check("system-test-error");
         await ctx.close();
       }
     }

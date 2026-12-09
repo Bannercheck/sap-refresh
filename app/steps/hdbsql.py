@@ -16,6 +16,11 @@ def build_query_command(hdb_key: str, schema: str, table: str, where: str | None
     return f"hdbsql -U {hdb_key} -x -j {shlex.quote(sql)}"
 
 
+def build_scalar_command(hdb_key: str, sql: str) -> str:
+    """Tek değerli sorgu (ör. bağlantı sınaması): -a başlık satırı yazdırmaz."""
+    return f"hdbsql -U {hdb_key} -x -a {shlex.quote(sql)}"
+
+
 def parse_rows(stdout: str) -> tuple[list[str], list[dict[str, str]]]:
     """İlk satır kolon adları, sonrası virgülle ayrılmış değerler (metinler çift tırnaklı).
 
