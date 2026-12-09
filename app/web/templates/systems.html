@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, notices as show_notices %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Sistemler</h1>
+  <a class="btn btn-primary" href="/systems/new">{{ icon("i-plus") }}<span>Sistem ekle</span></a>
+</div>
+{% if systems %}
+<div class="panel table-panel">
+<table class="data-table cards">
+  <caption>Envanterdeki sistemler (inventory/&lt;SID&gt;.yaml)</caption>
+  <thead>
+    <tr><th scope="col">SID</th><th scope="col">Host</th><th scope="col">Instance no</th><th scope="col">Client</th><th scope="col">SSH kullanıcısı</th><th scope="col">İşlemler</th></tr>
+  </thead>
+  <tbody>
+    {% for s in systems %}
+    <tr>
+      <th scope="row" data-label="SID"><a class="sid" href="/systems/{{ s.sid }}">{{ s.sid }}</a></th>
+      <td data-label="Host">{{ s.host }}</td>
+      <td data-label="Instance no" class="num">{{ s.instance_no }}</td>
+      <td data-label="Client" class="num">{{ s.client }}</td>
+      <td data-label="SSH kullanıcısı">{{ s.ssh_user }}</td>
+      <td data-label="İşlemler"><a class="btn btn-ghost" href="/plan/{{ s.sid }}">{{ icon("i-terminal") }}<span>Komut dökümü</span></a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty-state panel">Envanterde sistem yok. „Sistem ekle" ile ilk sistemi girin.</p>
+{% endif %}
+{% endblock %}

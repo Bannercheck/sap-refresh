@@ -548,3 +548,22 @@ input:disabled { background: var(--disabled-bg); color: var(--disabled-fg); }
   .data-table tr { break-inside: avoid; }
   h2, h3 { break-after: avoid; }
 }
+
+/* ---------- Sistemler ---------- */
+.flash-success { background: var(--done-surface); border-color: var(--st-ok-line); border-left-color: var(--st-ok); }
+.flash-success .icon { color: var(--st-ok); }
+.form-grid { display: grid; gap: 0 1.25rem; }
+@media (min-width: 48rem) { .form-grid { grid-template-columns: 1fr 1fr; } }
+.form-grid .field input { max-width: none; }
+.field-hint { display: block; color: var(--muted); font-size: .875rem; margin: 0 0 .25rem; }
+.field-error {
+  display: flex; align-items: flex-start; gap: .375rem; margin-top: .25rem;
+  color: var(--danger-text); font-weight: 600; font-size: .9375rem; overflow-wrap: anywhere;
+}
+.field-error .icon { flex: none; margin-top: .125rem; }
+input[aria-invalid="true"] { border-color: var(--danger-text); border-width: 2px; }
+.note { display: flex; align-items: flex-start; gap: .5rem; padding: .625rem .875rem; border-radius: var(--radius-sm); background: var(--waiting-surface); border: 1px solid var(--st-waiting-line); }
+.note .icon { flex: none; color: var(--st-waiting); }
+.system-form-panel, .connect-panel { margin-bottom: 1.25rem; }
+code { overflow-wrap: anywhere; }
+.data-table a.sid { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }

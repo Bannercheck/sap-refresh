@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, field, notices as show_notices %}
+{% set hints = {
+  "sid": "3 karakter, büyük harfle başlar (ör. C4Q)",
+  "instance_no": "2 rakam (ör. 00)",
+  "client": "3 rakam (ör. 100)",
+  "schema": "ör. SAPHANADB",
+  "ssh_user": "<sid>adm kullanıcısı (küçük harf)",
+  "hdb_key": "hdbuserstore anahtarının adı; parola girilmez",
+  "work_dir": "Kalıcı dizin; /tmp ve /var/tmp kabul edilmez",
+  "neighbors": "Virgülle ayrılmış, ör. C4Q, C4R",
+  "forbidden_sids": "Virgülle ayrılmış, ör. PRD",
+} %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
+{% block content %}
+<h1>{% if mode == "new" %}Sistem ekle{% else %}Sistem: <span class="sid">{{ sid }}</span>{% endif %}</h1>
+<p class="back-link"><a class="btn btn-ghost" href="/systems">{{ icon("i-back") }}<span>Sistemlere dön</span></a>{% if mode == "edit" %} <a class="btn btn-ghost" href="/plan/{{ sid }}">{{ icon("i-terminal") }}<span>Komut dökümü</span></a>{% endif %}</p>
+
+<section class="panel system-form-panel" aria-labelledby="inv-heading">
+  <h2 id="inv-heading">Envanter</h2>
+  {% if mode == "edit" and open_runs %}
+  <p class="note">{{ icon("i-info") }}<span>Tamamlanmamış çalıştırma var (No {{ open_runs|join(", ") }}): SID ve host değiştirilemez; diğer alanlar değiştirilebilir.</span></p>
+  {% endif %}
+  <form class="system-form" method="post" action="{% if mode == 'new' %}/systems/new{% else %}/systems/{{ sid }}{% endif %}" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form-grid">
+    {% for name in form_fields %}
+      {{ field(name, labels[name], values.get(name, ""), field_errors.get(name), hints.get(name),
+               attrs='autocomplete="off" autocapitalize="none" spellcheck="false"') }}
+    {% endfor %}
+    </div>
+    <p class="field-hint">SSH anahtar dosyası sorulmaz: araç <code>&lt;data&gt;/keys/&lt;SID&gt;_ed25519</code> olarak belirler.</p>
+    <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-save") }}<span>{% if mode == "new" %}Ekle{% else %}Kaydet{% endif %}</span></button></p>
+  </form>
+</section>
+{% block connect %}{% endblock %}
+{% endblock %}

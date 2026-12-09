@@ -13,9 +13,10 @@ from app.engine.engine import Engine, EngineError
 from app.engine.inventory import InventoryError, System
 from app.engine.runner import Runner, SSHRunner
 from app.engine.store import Store
-from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, load_system_for,
-                         open_store, read_diff)
+from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, list_sids,
+                         load_system_for, open_store, read_diff)
 from app.steps import HANDLERS
+from app.systems import FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system
 from app.web.auth import hash_password
 from app.web.webdb import WebDb
 
@@ -63,6 +64,11 @@ def _parser() -> argparse.ArgumentParser:
     u.add_parser("add", help="kullanıcı ekle (parola sorulur)").add_argument("name")
     u.add_parser("passwd", help="parola değiştir (parola sorulur)").add_argument("name")
     u.add_parser("list", help="kullanıcıları listele")
+
+    sy = sub.add_parser("system", help="sistem envanteri").add_subparsers(
+        dest="system_command", required=True)
+    sy.add_parser("list", help="sistemleri listele")
+    sy.add_parser("add", help="sistem ekle (alanlar tek tek sorulur)")
 
     s = sub.add_parser("serve", help="web arayüzünü başlat")
     s.add_argument("--host", default=LOCALHOST, help=f"dinlenecek adres (varsayılan {LOCALHOST})")
@@ -116,6 +122,26 @@ def _user(args, data: Path) -> int:
     return 0
 
 
+def _system(args, paths: Paths) -> int:
+    if args.system_command == "list":
+        for sid in list_sids(paths):
+            try:
+                s = load_system_for(paths, sid)
+                print(f"{s.sid}  {s.host}  instance {s.instance_no}  client {s.client}")
+            except ServiceError as exc:
+                print(f"{sid}  hatalı envanter: {exc}")
+        return 0
+    print("Yeni sistem (komşu ve yasak SID'ler virgülle ayrılır; parola sorulmaz)")
+    form = {name: input(f"{FIELD_LABELS[name]}: ") for name in FORM_FIELDS}
+    try:
+        system = add_system(paths, form)
+    except SystemFormError as exc:
+        raise CliError("Sistem eklenemedi: " + "; ".join(
+            f"{FIELD_LABELS.get(k, k)}: {v}" for k, v in exc.errors.items())) from None
+    print(f"Sistem eklendi: {system.sid} ({Path(paths.inventory) / (system.sid + '.yaml')})")
+    return 0
+
+
 def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> int:
     if args.insecure_cookies and args.host != LOCALHOST:
         raise CliError(f"--insecure-cookies yalnızca --host {LOCALHOST} ile kullanılır; "
@@ -160,6 +186,9 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
 
     if args.command == "user":
         return _user(args, data)
+
+    if args.command == "system":
+        return _system(args, paths)
 
     if args.command == "serve":
         return _serve(args, paths, runner_factory)

@@ -6,7 +6,7 @@ Gerçek sistem gerekmez: komutlara sabit çıktı veren `FakeRunner` kullanılı
     python3 scripts/seed_demo.py --data <dizin>               # yalnızca veri üret
     python3 scripts/seed_demo.py --data <dizin> --port 8765   # üret ve 127.0.0.1'de sun
 
-Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}}.
+Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}, "sid": "XYZ"}.
 """
 
 import argparse
@@ -158,7 +158,7 @@ def seed(data_dir: Path) -> dict:
     demo.store.set_step(run_id, "versiyonlar", "pre", "running")
     runs["running"] = run_id
 
-    return {"user": USER, "password": password, "runs": runs, "paths": paths}
+    return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
 
 
 def main(argv: list[str] | None = None) -> int:

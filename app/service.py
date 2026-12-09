@@ -32,6 +32,16 @@ class Paths:
     catalog: Path
     data: Path
 
+    @property
+    def keys(self) -> Path:
+        """Aracın ürettiği SSH anahtarları: <data>/keys/<SID>_ed25519 (dizin 700)."""
+        return Path(self.data).resolve() / "keys"
+
+    @property
+    def known_hosts(self) -> Path:
+        """Aracın kendi known_hosts dosyası (yalnızca kullanıcının onayladığı parmak izleri)."""
+        return Path(self.data).resolve() / "known_hosts"
+
 
 class NoConnection:
     """Bağlantı gerektirmeyen işlemler için: çağrılırsa hata verir, hiçbir şey çalıştırmaz."""

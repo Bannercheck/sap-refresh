@@ -31,6 +31,8 @@ from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, build_e
                          list_sids, load_catalog_safe, load_system_for, open_store, read_diff,
                          read_pre)
 from app.steps import HANDLERS
+from app.systems import (FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system, clean_form,
+                         form_from_system, open_runs, update_system)
 from app.web.auth import authenticate
 from app.web.webdb import WebDb
 from app.web.worker import Worker
@@ -64,6 +66,8 @@ ACTION_NAMES = {
     "done": "Tamamlandı işaretlendi",
     "retry": "Tekrar denendi",
     "skip": "Atlandı",
+    "system_add": "Sistem eklendi",
+    "system_edit": "Sistem düzenlendi",
 }
 ADVANCEABLE = ("PRE", "POST", "CHECK")
 # Geçerli faz: yalnızca bu fazdaki bekleyen (pending) adım atlanabilir. WAIT_RESTORE ve
@@ -303,6 +307,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.store = open_store(paths)
     app.state.worker = Worker(paths, runner_factory, app.state.webdb)
     app.state.flash = FlashStore()
+    app.state.notice = FlashStore()  # tek kullanımlık başarı bandı
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -559,5 +564,83 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
             return back(run.id)
         return engine_action(request, run, user, "skip", f"{step} ({phase}): {reason}",
                              lambda e: e.skip(run.id, step, phase, reason))
+
+    # --- sistemler ---
+
+    def system_page(request: Request, *, mode: str, values: dict, errors: dict | None = None,
+                    sid: str | None = None, status_code: int = 200, extra: dict | None = None
+                    ) -> Response:
+        title = "Sistem ekle" if mode == "new" else f"Sistem: {sid}"
+        ctx = {"title": title, "mode": mode, "sid": sid, "values": values,
+               "field_errors": errors or {}, "labels": FIELD_LABELS, "form_fields": FORM_FIELDS,
+               "notices": app.state.notice.pop(_flash_key(request)),
+               "errors": (["Kaydedilmedi: işaretli alanları düzeltin"] if errors else [])
+               + app.state.flash.pop(_flash_key(request))}
+        if mode == "edit":
+            ctx["open_runs"] = open_runs(paths, sid)
+        ctx.update(extra or {})
+        return _render(request, "system_form.html", ctx, status_code=status_code)
+
+    def form_values(form) -> dict:
+        return clean_form({k: v for k, v in form.items() if isinstance(v, str)})
+
+    @app.get("/systems")
+    def systems(request: Request, user: str = Depends(require_user)):
+        items, errors = [], []
+        for sid in list_sids(paths):
+            try:
+                items.append(load_system_for(paths, sid))
+            except ServiceError as exc:
+                errors.append(f"{sid}: {exc}")
+        return _render(request, "systems.html", {
+            "title": "Sistemler", "systems": items, "errors": errors,
+            "notices": app.state.notice.pop(_flash_key(request))})
+
+    @app.get("/systems/new")
+    def system_new(request: Request, user: str = Depends(require_user)):
+        return system_page(request, mode="new", values={k: "" for k in FORM_FIELDS})
+
+    @app.post("/systems/new")
+    async def system_add(request: Request, user: str = Depends(require_csrf)):
+        values = form_values(await request.form())
+        try:
+            system = add_system(paths, values)
+        except SystemFormError as exc:
+            return system_page(request, mode="new", values=values, errors=exc.errors,
+                               status_code=422)
+        app.state.webdb.audit(user, "system_add", None,
+                              f"{system.sid}: {', '.join(FORM_FIELDS)}")
+        app.state.notice.add(_flash_key(request), f"Sistem eklendi: {system.sid}")
+        return RedirectResponse(f"/systems/{system.sid}", status_code=303)
+
+    def existing_system(sid: str) -> System:
+        try:
+            return load_system_for(paths, sid)
+        except ServiceError:
+            raise HTTPException(404, f"Sistem bulunamadı: {sid}") from None
+
+    @app.get("/systems/{sid}")
+    def system_edit(request: Request, sid: str, user: str = Depends(require_user)):
+        system = existing_system(sid)
+        return system_page(request, mode="edit", sid=system.sid,
+                           values=form_from_system(system))
+
+    @app.post("/systems/{sid}")
+    async def system_update(request: Request, sid: str, user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        values = form_values(await request.form())
+        try:
+            new, changed = update_system(paths, system.sid, values)
+        except LookupError:
+            raise HTTPException(404, f"Sistem bulunamadı: {sid}") from None
+        except SystemFormError as exc:
+            return system_page(request, mode="edit", sid=system.sid, values=values,
+                               errors=exc.errors, status_code=422)
+        detail = f"{system.sid}: {', '.join(changed) or 'değişiklik yok'}"
+        if new.sid != system.sid:
+            detail = f"{system.sid} -> {new.sid}: {', '.join(changed)}"
+        app.state.webdb.audit(user, "system_edit", None, detail)
+        app.state.notice.add(_flash_key(request), f"Kaydedildi: {new.sid}")
+        return RedirectResponse(f"/systems/{new.sid}", status_code=303)
 
     return app
