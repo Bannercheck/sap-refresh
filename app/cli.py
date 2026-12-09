@@ -14,7 +14,7 @@ from app.engine.inventory import InventoryError, System
 from app.engine.runner import Runner, SSHRunner
 from app.engine.store import Store
 from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, list_sids,
-                         load_system_for, open_store, read_diff)
+                         load_system_for, open_store, read_diff, with_known_hosts)
 from app.steps import HANDLERS
 from app.systems import FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system
 from app.web.auth import hash_password
@@ -182,6 +182,7 @@ def _diff_lines(data: dict) -> list[str]:
 
 def _run(args, runner_factory: Callable[[System], Runner]) -> int:
     paths = Paths(Path(args.inventory), Path(args.catalog), Path(args.data))
+    runner_factory = with_known_hosts(runner_factory, paths)
     catalog_dir, data = paths.catalog, paths.data
 
     if args.command == "user":

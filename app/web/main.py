@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
+from app.connect import ConnectError, Connector, hana_input_errors
 from app.engine.catalog import ID_RE, PHASES
 from app.engine.engine import LOCKED, Engine, EngineError
 from app.engine.inventory import System
@@ -29,7 +30,7 @@ from app.engine.runner import Runner, SSHRunner
 from app.engine.store import RUN_STATES, RunRow, Store
 from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, build_engine,
                          list_sids, load_catalog_safe, load_system_for, open_store, read_diff,
-                         read_pre)
+                         read_pre, with_known_hosts)
 from app.steps import HANDLERS
 from app.systems import (FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system, clean_form,
                          form_from_system, open_runs, update_system)
@@ -68,6 +69,9 @@ ACTION_NAMES = {
     "skip": "Atlandı",
     "system_add": "Sistem eklendi",
     "system_edit": "Sistem düzenlendi",
+    "known_host_add": "Parmak izi onaylandı",
+    "ssh_key_install": "SSH anahtarı kuruldu",
+    "hdb_key_install": "HANA anahtarı kuruldu",
 }
 ADVANCEABLE = ("PRE", "POST", "CHECK")
 # Geçerli faz: yalnızca bu fazdaki bekleyen (pending) adım atlanabilir. WAIT_RESTORE ve
@@ -296,9 +300,13 @@ def _diff_tables(diff: dict) -> list[dict]:
 # --- uygulama ---
 
 def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRunner,
-               secure_cookies: bool = True, now: Callable[[], datetime] = _utcnow) -> FastAPI:
+               secure_cookies: bool = True, now: Callable[[], datetime] = _utcnow,
+               connector: Connector | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     Path(paths.data).mkdir(parents=True, exist_ok=True)
+    runner_factory = with_known_hosts(runner_factory, paths)
+    app.state.connector = connector or Connector(known_hosts=paths.known_hosts,
+                                                 keys_dir=paths.keys)
     app.state.paths = paths
     app.state.runner_factory = runner_factory
     app.state.secure_cookies = secure_cookies
@@ -577,7 +585,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                "errors": (["Kaydedilmedi: işaretli alanları düzeltin"] if errors else [])
                + app.state.flash.pop(_flash_key(request))}
         if mode == "edit":
-            ctx["open_runs"] = open_runs(paths, sid)
+            ctx.update(open_runs=open_runs(paths, sid), conn=connection_state(sid), result=None,
+                       fetched_fp=None, hana={"db_user": "", "hostport": ""})
         ctx.update(extra or {})
         return _render(request, "system_form.html", ctx, status_code=status_code)
 
@@ -642,5 +651,103 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         app.state.webdb.audit(user, "system_edit", None, detail)
         app.state.notice.add(_flash_key(request), f"Kaydedildi: {new.sid}")
         return RedirectResponse(f"/systems/{new.sid}", status_code=303)
+
+    # --- bağlantı kurulumu ---
+
+    def connection_state(sid: str) -> dict:
+        c: Connector = app.state.connector
+        try:
+            system = load_system_for(paths, sid)
+        except ServiceError:
+            return {}
+        key = c.key_path(sid)
+        return {"host": system.host, "known_fp": c.known_fingerprint(system.host),
+                "key_exists": key.exists(), "key_path": str(key),
+                "inventory_key_differs": system.ssh_key != str(key),
+                "hdb_key": system.hdb_key}
+
+    def connect_page(request: Request, system: System, result: dict,
+                     status_code: int = 200) -> Response:
+        hana = {"db_user": "", "hostport": "", **result.pop("hana", {})}
+        return system_page(request, mode="edit", sid=system.sid,
+                           values=form_from_system(system), status_code=status_code,
+                           extra={"result": result, "hana": hana,
+                                  "fetched_fp": result.pop("fetched_fp", None)})
+
+    @app.post("/systems/{sid}/fingerprint")
+    def fingerprint_fetch(request: Request, sid: str, user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        try:
+            fp = app.state.connector.fetch_fingerprint(system.host)
+        except ConnectError as exc:
+            return connect_page(request, system, {"action": "fp", "ok": False,
+                                                  "message": str(exc)})
+        return connect_page(request, system, {"action": "fp", "ok": True, "fetched_fp": fp,
+                                              "message": "Parmak izi getirildi; sunucu "
+                                              "yöneticisinden aldığınız değerle karşılaştırın"})
+
+    @app.post("/systems/{sid}/fingerprint/confirm")
+    def fingerprint_confirm(request: Request, sid: str, fingerprint: str = Form(""),
+                            user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        try:
+            app.state.connector.confirm_fingerprint(system.host, fingerprint)
+        except ConnectError as exc:
+            return connect_page(request, system, {"action": "fp", "ok": False,
+                                                  "message": str(exc)})
+        app.state.webdb.audit(user, "known_host_add", None,
+                              f"{system.sid}: {system.host} {fingerprint}")
+        app.state.notice.add(_flash_key(request), f"Parmak izi onaylandı: {system.host}")
+        return RedirectResponse(f"/systems/{system.sid}", status_code=303)
+
+    @app.post("/systems/{sid}/ssh-key")
+    def ssh_key(request: Request, sid: str, password: str = Form(""),
+                user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        try:
+            app.state.connector.install_key(system, password)
+        except ConnectError as exc:
+            return connect_page(request, system, {"action": "ssh", "ok": False,
+                                                  "message": str(exc)})
+        app.state.webdb.audit(user, "ssh_key_install", None, system.sid)
+        return connect_page(request, system, {
+            "action": "ssh", "ok": True,
+            "message": "SSH anahtarı kuruldu; anahtarla bağlantı sınandı"})
+
+    @app.post("/systems/{sid}/hana-key")
+    def hana_key(request: Request, sid: str, db_user: str = Form(""),
+                 hostport: str = Form(""), password: str = Form(""),
+                 user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        db_user, hostport = db_user.strip(), hostport.strip()
+        hana = {"db_user": db_user, "hostport": hostport}
+        errors = hana_input_errors(db_user, hostport)
+        if errors:
+            return connect_page(request, system, {
+                "action": "hana", "ok": False, "hana": {**hana, "errors": errors},
+                "message": "Kurulmadı: işaretli alanları düzeltin"}, status_code=422)
+        try:
+            app.state.connector.install_hdb_key(system, db_user, hostport, password)
+        except ConnectError as exc:
+            return connect_page(request, system, {"action": "hana", "ok": False, "hana": hana,
+                                                  "message": str(exc), "manual": exc.manual})
+        app.state.webdb.audit(user, "hdb_key_install", None,
+                              f"{system.sid}: {system.hdb_key} {hostport} {db_user}")
+        return connect_page(request, system, {"action": "hana", "ok": True, "hana": hana,
+                                              "message": f"HANA anahtarı kuruldu: "
+                                              f"{system.hdb_key}"})
+
+    @app.post("/systems/{sid}/test")
+    def connection_test(request: Request, sid: str, user: str = Depends(require_csrf)):
+        system = existing_system(sid)
+        try:
+            lines = app.state.connector.test(system)
+        except ConnectError as exc:
+            return connect_page(request, system, {"action": "test", "ok": False,
+                                                  "message": str(exc)})
+        ok = all(line.ok for line in lines)
+        return connect_page(request, system, {
+            "action": "test", "ok": ok, "lines": lines,
+            "message": "Bağlantı sınaması tamam" if ok else "Bağlantı sınamasında hata var"})
 
     return app

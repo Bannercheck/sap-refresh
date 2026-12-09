@@ -60,6 +60,17 @@ python -m app.cli serve --insecure-cookies   # yalnızca bu makineden: http://12
 - Sayfalar: çalıştırmalar listesi, sistem başına komut dökümü (`/plan/<SID>`), çalıştırma sayfası (faz şeridi, faz başına adımlar, kapalı adımlar; açıkken 2 saniyede bir yenilenir), snapshot farkı, yazdırılabilir teslim raporu ve işlem kaydı.
 - Dış kaynak yok: betik (`htmx.min.js` 2.x), stil ve ikonlar `app/web/static/` altından sunulur.
 
+## Sistemler ve bağlantı kurulumu
+
+- **Sistemler** ekranı (`/systems`) envanteri listeler, ekler (`/systems/new`) ve düzenler (`/systems/<SID>`). Kayıt `inventory/<SID>.yaml` dosyasına atomik olarak (geçici dosya + rename, izin 600) yazılır; CLI aynı dosyayı okur. Doğrulama `load_system` ile aynıdır (`check_system_data`). Var olan SID "ekle" ile ezilmez. Sistemin tamamlanmamış çalıştırması varken SID ve host değiştirilemez. Her ekleme/düzenleme işlem kaydına alan adlarıyla yazılır. `ssh_key` sorulmaz: `<data>/keys/<SID>_ed25519`.
+- CLI: `python -m app.cli system list`, `python -m app.cli system add` (alanlar tek tek sorulur).
+- Sistem sayfasındaki **Bağlantı kurulumu** (`app/connect.py`):
+  1. *Parmak izini getir* → SHA256 gösterilir → *Onayla* ile `<data>/known_hosts`'a yazılır. Onaylanmamış host'a bağlanılmaz. `SSHRunner` bu dosyayı (varsa) `~/.ssh/known_hosts` ile birlikte kullanır.
+  2. *SSH anahtarını kur*: anahtar yoksa ed25519 çifti üretilir (dizin 700, dosya 600); parola ile bağlanıp açık anahtar `~/.ssh/authorized_keys`'e bir kez eklenir, sonra anahtarla `true` çalıştırılarak sınanır.
+  3. *HANA anahtarını kur*: `hdbuserstore SET <hdb_key> <host:port> <kullanıcı>`; parola pty üzerinden standart girdiye yazılır (komut satırına asla). Başarısızsa sunucuda elle çalıştırılacak parolasız komut gösterilir. **Gerçek sistemde doğrulanmadı.**
+  4. *Bağlantıyı sına*: `sapcontrol ... GetProcessList` (çıkış kodu 3) ve `hdbsql -U <hdb_key> -x -a "SELECT 1 FROM DUMMY"`.
+- Parolalar yalnızca o istekte kullanılır; log'a, işlem kaydına, yanıta ve diske yazılmaz. Her işlem 20 sn zaman aşımlıdır.
+
 ## Bir refresh'in akışı
 
 1. `plan --sid C4Q` ile komut dökümünü gözden geçirin.

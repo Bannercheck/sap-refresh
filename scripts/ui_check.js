@@ -299,6 +299,17 @@ async function main() {
         await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
           page.click("form.system-form button[type=submit]")]);
         await check("system-new-errors", null, 422);
+        // Bağlantı kurulumu: hatalı HANA girdisi (alan bazında hata) ve onaysız host'ta sınama
+        // (hata bandı). Demo sunucu hiçbir host'a bağlanmaz: ikisi de bağlantıdan önce durur.
+        await page.goto(`${base}/systems/${demo.sid}`, { waitUntil: "networkidle" });
+        await page.fill("#f-db_user", "SYSTEM;id");
+        await page.fill("#f-hostport", "hana01");
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form[action$='/hana-key'] button[type=submit]")]);
+        await check("system-hana-errors", null, 422);
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form[action$='/test'] button[type=submit]")]);
+        await check("system-test-error");
         await ctx.close();
       }
     }

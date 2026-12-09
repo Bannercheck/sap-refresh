@@ -1,5 +1,6 @@
 """Ortak servis katmanı: CLI ve web arayüzünün paylaştığı yükleme ve okuma işlemleri."""
 
+import functools
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from app.engine.catalog import ID_RE, CatalogError, StepDef, load_catalog
 from app.engine.engine import Engine
 from app.engine.inventory import SID_RE, InventoryError, System, load_system
-from app.engine.runner import CommandResult, Runner
+from app.engine.runner import CommandResult, Runner, SSHRunner
 from app.engine.store import Store
 from app.steps import HANDLERS
 
@@ -48,6 +49,14 @@ class NoConnection:
 
     def run(self, command: str, *, stdin: str | None = None) -> CommandResult:
         raise ServiceError("Bu komut sisteme bağlanmaz; komut çalıştırılamaz")
+
+
+def with_known_hosts(runner_factory, paths: Paths):
+    """Varsayılan SSHRunner, aracın onaylanmış parmak izlerini (<data>/known_hosts) de kullanır;
+    dosya yoksa davranış değişmez. Başka (ör. test) fabrikalar olduğu gibi döner."""
+    if runner_factory is SSHRunner:
+        return functools.partial(SSHRunner, known_hosts=paths.known_hosts)
+    return runner_factory
 
 
 def list_sids(paths: Paths) -> list[str]:
