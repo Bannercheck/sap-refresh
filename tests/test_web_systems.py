@@ -1,6 +1,7 @@
 """Web: Sistemler ekranı (liste, ekle, düzenle), CSRF, alan bazında hata, işlem kaydı."""
 
 import html
+import re
 
 import pytest
 
@@ -116,14 +117,33 @@ def test_edit_sid_blocked_while_run_open(auth, csrf, paths):  # noqa: F811
     assert (paths.inventory / "XYZ.yaml").read_bytes() == before
 
 
-def test_edit_other_fields_allowed_while_run_open(auth, csrf, paths):  # noqa: F811
+def test_only_neighbors_editable_while_run_open(auth, csrf, paths):  # noqa: F811
     run_id = build_engine(paths, "XYZ").start()
     assert open_store(paths).get_run(run_id).state != "DONE"
-    form = {**FORM, "sid": "XYZ", "host": "ornek-host", "forbidden_sids": "PRD",
-            "client": "400", "csrf": csrf}
-    r = auth.post("/systems/XYZ", data=form, follow_redirects=False)
+    form = {k: v for k, v in auth_form(paths).items()}
+    r = auth.post("/systems/XYZ", data={**form, "client": "400", "csrf": csrf})
+    assert r.status_code == 422 and 'id="f-client-error"' in r.text
+    r = auth.post("/systems/XYZ", data={**form, "neighbors": "C4Q", "csrf": csrf},
+                  follow_redirects=False)
     assert r.status_code == 303
-    assert load_system_for(paths, "XYZ").client == "400"
+    assert load_system_for(paths, "XYZ").neighbors == ("C4Q",)
+
+
+def test_form_readonly_while_run_open(auth, paths):  # noqa: F811
+    build_engine(paths, "XYZ").start()
+    page = auth.get("/systems/XYZ").text
+    assert "yalnızca Komşu sistemler değiştirilebilir" in page
+    assert re.search(r'id="f-client"[^>]*readonly', page)
+    assert not re.search(r'id="f-neighbors"[^>]*readonly', page)
+
+
+def test_form_not_readonly_without_open_run(auth):  # noqa: F811
+    assert not re.search(r"<input[^>]*readonly", auth.get("/systems/XYZ").text)
+
+
+def auth_form(paths):  # noqa: F811
+    from app.systems import form_from_system
+    return form_from_system(load_system_for(paths, "XYZ"))
 
 
 def test_logged_in_footer_shows_version(auth):  # noqa: F811

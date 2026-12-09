@@ -106,19 +106,22 @@ def _open_run(paths, sid="XYZ"):
     return build_engine(paths, sid).start()
 
 
-def test_update_sid_or_host_blocked_while_run_not_done(paths):
+def test_only_neighbors_editable_while_run_not_done(paths):
     form = {**form_from_system(load_system_for(paths, "XYZ"))}
     _open_run(paths)
     before = (paths.inventory / "XYZ.yaml").read_bytes()
-    for change in ({"host": "baska-host"}, {"sid": "XYA"}):
+    for change in ({"host": "baska-host"}, {"sid": "XYA"}, {"client": "300"},
+                   {"work_dir": "/usr/sap/XYZ/baska"}, {"forbidden_sids": "PRD, QAS"}):
         with pytest.raises(SystemFormError) as exc:
             update_system(paths, "XYZ", {**form, **change})
         (field,) = change
         assert "tamamlanmamış çalıştırma" in exc.value.errors[field]
+        assert set(exc.value.errors) == {field}
     assert (paths.inventory / "XYZ.yaml").read_bytes() == before
-    system, changed = update_system(paths, "XYZ", {**form, "client": "300"})
-    # ORNEK.yaml'daki elle yazılmış ssh_key aracın yoluna geçer.
-    assert changed == ["client", "ssh_key"]
+    system, changed = update_system(paths, "XYZ", {**form, "neighbors": "C4Q"})
+    # Açık çalıştırma varken elle yazılmış ssh_key de değişmez.
+    assert changed == ["neighbors"]
+    assert system.ssh_key == load_system_for(paths, "XYZ").ssh_key != str(key_path(paths, "XYZ"))
 
 
 def test_update_sid_allowed_after_run_done(paths):
@@ -128,6 +131,29 @@ def test_update_sid_allowed_after_run_done(paths):
     system, changed = update_system(paths, "XYZ", {**form, "sid": "XYA"})
     assert system.sid == "XYA" and "sid" in changed
     assert sorted(p.name for p in paths.inventory.iterdir()) == ["XYA.yaml"]
+
+
+def test_sid_rename_moves_ssh_keys(paths):
+    paths.keys.mkdir(parents=True)
+    (paths.keys / "XYZ_ed25519").write_text("ozel")
+    (paths.keys / "XYZ_ed25519.pub").write_text("acik")
+    form = form_from_system(load_system_for(paths, "XYZ"))
+    system, _ = update_system(paths, "XYZ", {**form, "sid": "XYA"})
+    assert sorted(p.name for p in paths.keys.iterdir()) == ["XYA_ed25519", "XYA_ed25519.pub"]
+    assert (paths.keys / "XYA_ed25519").read_text() == "ozel"
+    assert system.ssh_key == str(paths.keys / "XYA_ed25519")
+
+
+def test_sid_rename_refused_if_target_key_exists(paths):
+    paths.keys.mkdir(parents=True)
+    (paths.keys / "XYZ_ed25519").write_text("ozel")
+    (paths.keys / "XYA_ed25519").write_text("baska")
+    form = form_from_system(load_system_for(paths, "XYZ"))
+    with pytest.raises(SystemFormError) as exc:
+        update_system(paths, "XYZ", {**form, "sid": "XYA"})
+    assert "XYA_ed25519" in exc.value.errors["sid"]
+    assert (paths.inventory / "XYZ.yaml").exists() and not (paths.inventory / "XYA.yaml").exists()
+    assert (paths.keys / "XYZ_ed25519").read_text() == "ozel"
 
 
 def test_update_sid_rename_does_not_overwrite_other(paths):

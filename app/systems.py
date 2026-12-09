@@ -6,7 +6,7 @@ Tek kaynak `inventory/<SID>.yaml`; doğrulama `check_system_data` ile `load_syst
 
 import os
 import tempfile
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Mapping
 
@@ -31,8 +31,9 @@ FIELD_LABELS = {
     "forbidden_sids": "Yasak SID'ler",
 }
 REQUIRED = "Bu alan zorunlu"
-OPEN_RUN = ("{sid} için tamamlanmamış çalıştırma var (No {runs}); SID ve host, çalıştırma "
-            "tamamlanana kadar değiştirilemez")
+OPEN_RUN = ("{sid} için tamamlanmamış çalıştırma var (No {runs}); çalıştırma tamamlanana kadar "
+            "yalnızca Komşu sistemler değiştirilebilir")
+EDITABLE_WHILE_OPEN = ("neighbors",)
 
 
 class SystemFormError(Exception):
@@ -149,16 +150,36 @@ def update_system(paths: Paths, sid: str, form: Mapping[str, object]) -> tuple[S
     except ServiceError as exc:
         raise LookupError(str(exc)) from None
     system = _build(paths, form)
-    changed = [f.name for f in fields(System) if getattr(old, f.name) != getattr(system, f.name)]
     runs = open_runs(paths, old.sid)
     if runs:
+        # Açık çalıştırma: yalnızca komşular değişir; araç yolu (ssh_key) da olduğu gibi kalır.
+        system = replace(system, ssh_key=old.ssh_key)
+    changed = [f.name for f in fields(System) if getattr(old, f.name) != getattr(system, f.name)]
+    if runs:
         message = OPEN_RUN.format(sid=old.sid, runs=", ".join(map(str, runs)))
-        blocked = {name: message for name in ("sid", "host") if name in changed}
+        blocked = {name: message for name in changed if name not in EDITABLE_WHILE_OPEN}
         if blocked:
             raise SystemFormError(blocked)
     if system.sid != old.sid:
+        moves = _key_moves(paths, old.sid, system.sid)
         _write_new(paths, system)
         (Path(paths.inventory) / f"{old.sid}.yaml").unlink()
+        for src, dst in moves:
+            os.rename(src, dst)
     else:
         _replace(paths, system)
     return system, changed
+
+
+def _key_moves(paths: Paths, old: str, new: str) -> list[tuple[Path, Path]]:
+    """SID yeniden adlandırılınca taşınacak anahtar dosyaları; hedef varsa hata (ezilmez)."""
+    moves = []
+    for suffix in ("", ".pub"):
+        src = Path(str(key_path(paths, old)) + suffix)
+        dst = Path(str(key_path(paths, new)) + suffix)
+        if src.exists():
+            if dst.exists():
+                raise SystemFormError({"sid": f"{dst.name} zaten var; SID değiştirilmedi (anahtar "
+                                              "dosyası ezilmez)"})
+            moves.append((src, dst))
+    return moves

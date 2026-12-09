@@ -140,7 +140,7 @@ def test_ssh_key_install_success(auth, server, paths):
     assert PASSWORD not in r.text
     assert len(server.authorized_keys.read_text().splitlines()) == 1
     a = audit(paths)[0]
-    assert (a.action, a.detail) == ("ssh_key_install", "XYZ")
+    assert (a.action, a.detail) == ("ssh_key_install", "XYZ 127.0.0.1: tamam")
     install_key(auth)
     assert len(server.authorized_keys.read_text().splitlines()) == 1
 
@@ -209,3 +209,116 @@ def test_connection_test_lines(auth, server):
 def test_connection_test_without_trust_errors(auth, server):
     r = post(auth, "/systems/XYZ/test")
     assert "parmak izi" in r.text and server.commands == []
+
+
+# --- parmak izi yeniden getirme ve değişim ---
+
+def other_key_line(server):
+    import asyncssh
+    other = asyncssh.generate_private_key("ssh-ed25519").export_public_key("openssh").decode()
+    fp = asyncssh.import_public_key(other).get_fingerprint("sha256")
+    return f"[127.0.0.1]:{server.port} {other}", fp
+
+
+def test_known_host_can_refetch_unchanged(auth, server):
+    trust(auth, server)
+    page = auth.get("/systems/XYZ").text
+    assert "Parmak izini yeniden getir" in page
+    r = post(auth, "/systems/XYZ/fingerprint")
+    assert r.status_code == 200 and "Parmak izi değişmedi" in r.text
+
+
+def test_changed_server_key_flow(auth, server, paths):
+    line, old_fp = other_key_line(server)
+    paths.known_hosts.write_text(line)
+    r = post(auth, "/systems/XYZ/fingerprint")
+    page = text_of(r)
+    assert "Sunucu anahtarı değişti" in page and old_fp in page and server.fingerprint in page
+    assert 'action="/systems/XYZ/fingerprint/replace"' in page
+    # Olağan onay sessizce dönmez: açık hata.
+    r = post(auth, "/systems/XYZ/fingerprint/confirm", fingerprint=server.fingerprint)
+    assert r.status_code == 200 and "Sunucu anahtarı değişti" in text_of(r)
+    r = post(auth, "/systems/XYZ/fingerprint/replace", fingerprint=server.fingerprint,
+             old_fingerprint=old_fp)
+    assert r.status_code == 303
+    page = text_of(auth.get("/systems/XYZ"))
+    assert "Parmak izi onaylı" in page and server.fingerprint in page
+    a = audit(paths)[0]
+    assert a.action == "known_host_replace"
+    assert old_fp in a.detail and server.fingerprint in a.detail
+
+
+# --- her bağlantı denemesi işlem kaydında ---
+
+def test_every_connection_attempt_audited(auth, server, paths):
+    post(auth, "/systems/XYZ/test")  # onaysız: hata
+    post(auth, "/systems/XYZ/fingerprint")
+    trust(auth, server)
+    post(auth, "/systems/XYZ/ssh-key", password="Yanlis-Parola-1")
+    install_key(auth)
+    server.hdbuserstore_exit = 1
+    post(auth, "/systems/XYZ/hana-key", db_user="SYSTEM", hostport="h:30015",
+         password=HANA_SECRET)
+    post(auth, "/systems/XYZ/test")
+    rows = list(reversed(audit(paths)))
+    actions = [a.action for a in rows if a.action != "login"]
+    assert actions == ["connection_test_error", "fingerprint_fetch", "fingerprint_fetch",
+                       "known_host_add", "ssh_key_install_error", "ssh_key_install",
+                       "hdb_key_install_error", "connection_test"]
+    for a in rows:
+        if a.action != "login":
+            assert a.user == USER and a.detail.startswith("XYZ ")
+            assert "127.0.0.1" in a.detail
+            assert "Yanlis-Parola-1" not in a.detail and HANA_SECRET not in a.detail
+            assert PASSWORD not in a.detail
+
+
+def test_connection_rate_limit_per_user(auth, app, server, paths):
+    for _ in range(10):
+        assert post(auth, "/systems/XYZ/fingerprint").status_code == 200
+    r = post(auth, "/systems/XYZ/fingerprint")
+    assert r.status_code == 429 and "dakikada en çok 10" in r.text
+    assert audit(paths)[0].action == "fingerprint_fetch_error"
+    later = app.state.now() + __import__("datetime").timedelta(seconds=61)
+    app.state.now = lambda: later
+    assert post(auth, "/systems/XYZ/fingerprint").status_code == 200
+
+
+# --- parola alanlarının yanında hedef ---
+
+def test_password_fields_show_target_and_fingerprint(auth, server):
+    page = text_of(auth.get("/systems/XYZ"))
+    assert "Bağlanılacak" in page and "xyzadm@127.0.0.1" in page
+    trust(auth, server)
+    page = text_of(auth.get("/systems/XYZ"))
+    ssh = page[page.index('id="ssh-heading"'):page.index('id="hana-heading"')]
+    assert "xyzadm@127.0.0.1" in ssh and server.fingerprint in ssh
+    assert re.search(r'id="f-ssh_password"[^>]*aria-describedby="ssh-target"', page)
+    hana = page[page.index('id="hana-heading"'):page.index('id="test-heading"')]
+    assert "xyzadm@127.0.0.1" in hana and server.fingerprint in hana
+
+
+# --- host değişimi ---
+
+def edit_form(paths, auth, **change):
+    from app.service import load_system_for
+    from app.systems import form_from_system
+    form = form_from_system(load_system_for(paths, "XYZ"))
+    return {**form, **change, "csrf": auth.csrf}
+
+
+def test_host_change_invalidates_trust_and_warns(auth, server, paths):
+    trust(auth, server)
+    r = auth.post("/systems/XYZ", data=edit_form(paths, auth, host="localhost"))
+    page = text_of(r)
+    assert "authorized_keys satırı elle silinmeli" in page
+    assert "Host son 24 saatte değiştirildi" in page and USER in page
+    assert "127.0.0.1" not in paths.known_hosts.read_text()
+    assert "Parmak izi onaylanmadı" in page
+    page = text_of(auth.get("/systems/XYZ"))  # bant kalıcı (24 saat)
+    assert "Host son 24 saatte değiştirildi" in page
+
+
+def test_no_host_warning_without_change(auth, paths):
+    auth.post("/systems/XYZ", data=edit_form(paths, auth, client="300"))
+    assert "Host son 24 saatte" not in auth.get("/systems/XYZ").text

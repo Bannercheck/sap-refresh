@@ -19,14 +19,16 @@
 <section class="panel system-form-panel" aria-labelledby="inv-heading">
   <h2 id="inv-heading">Envanter</h2>
   {% if mode == "edit" and open_runs %}
-  <p class="note">{{ icon("i-info") }}<span>Tamamlanmamış çalıştırma var (No {{ open_runs|join(", ") }}): SID ve host değiştirilemez; diğer alanlar değiştirilebilir.</span></p>
+  <p class="note" id="open-run-note">{{ icon("i-info") }}<span>Tamamlanmamış çalıştırma var (No {{ open_runs|join(", ") }}): çalıştırma tamamlanana kadar yalnızca Komşu sistemler değiştirilebilir; diğer alanlar salt okunur.</span></p>
   {% endif %}
+  {% set locked = mode == "edit" and open_runs %}
   <form class="system-form" method="post" action="{% if mode == 'new' %}/systems/new{% else %}/systems/{{ sid }}{% endif %}" novalidate>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="form-grid">
     {% for name in form_fields %}
       {{ field(name, labels[name], values.get(name, ""), field_errors.get(name), hints.get(name),
-               attrs='autocomplete="off" autocapitalize="none" spellcheck="false"') }}
+               attrs='autocomplete="off" autocapitalize="none" spellcheck="false"'
+                     ~ (' readonly' if locked and name not in editable_while_open else '')) }}
     {% endfor %}
     </div>
     <p class="field-hint">SSH anahtar dosyası sorulmaz: araç <code>&lt;data&gt;/keys/&lt;SID&gt;_ed25519</code> olarak belirler.</p>
@@ -55,6 +57,9 @@
 </div>
 {%- endif %}
 {%- endmacro %}
+{% macro target(id) -%}
+<p class="connect-target" id="{{ id }}">{{ icon("i-plug") }}<span><strong>Bağlanılacak:</strong> <code>{{ values.ssh_user }}@{{ conn.host }}</code><br><strong>Onaylı parmak izi:</strong> {% if conn.known_fp %}<code>{{ conn.known_fp }}</code>{% else %}onaylanmadı (önce 1. adım){% endif %}</span></p>
+{%- endmacro %}
 <section class="panel connect-panel" aria-labelledby="connect-heading">
   <h2 id="connect-heading">Bağlantı kurulumu</h2>
   <p class="field-hint">Parolalar yalnızca o istekte kullanılır; saklanmaz, işlem kaydına ve log'a yazılmaz.</p>
@@ -67,6 +72,17 @@
     <p class="connect-state">{{ icon("i-info") }}<span>Parmak izi onaylanmadı ({{ conn.host }}): onaylanmadan parola ile de anahtarla da bağlanılmaz.</span></p>
     {% endif %}
     {{ result_band("fp") }}
+    {% if result and result.changed %}
+    <form class="action-form connect-form key-changed" method="post" action="/systems/{{ sid }}/fingerprint/replace">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="fingerprint" value="{{ result.changed.new }}">
+      <input type="hidden" name="old_fingerprint" value="{{ result.changed.old }}">
+      <p class="fingerprint">Kayıtlı parmak izi: <code>{{ result.changed.old }}</code></p>
+      <p class="fingerprint">Sunucunun şu anki parmak izi: <code>{{ result.changed.new }}</code></p>
+      <p class="field-hint">Yalnızca sunucu yöneticisi anahtarın değiştiğini doğruladıysa değiştirin; eski kayıt silinir, yenisi yazılır.</p>
+      <p class="form-actions"><button class="btn btn-danger" type="submit">{{ icon("i-shield") }}<span>Sunucu anahtarı değişti: değiştir</span></button></p>
+    </form>
+    {% endif %}
     {% if fetched_fp %}
     <form class="action-form connect-form" method="post" action="/systems/{{ sid }}/fingerprint/confirm">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -74,10 +90,10 @@
       <p class="fingerprint">SHA256 parmak izi: <code>{{ fetched_fp }}</code></p>
       <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-check") }}<span>Onayla</span></button></p>
     </form>
-    {% elif not conn.known_fp %}
+    {% else %}
     <form class="action-form" method="post" action="/systems/{{ sid }}/fingerprint">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <p class="form-actions"><button class="btn" type="submit">{{ icon("i-shield") }}<span>Parmak izini getir</span></button></p>
+      <p class="form-actions"><button class="btn" type="submit">{{ icon("i-shield") }}<span>{% if conn.known_fp %}Parmak izini yeniden getir{% else %}Parmak izini getir{% endif %}</span></button></p>
     </form>
     {% endif %}
   </section>
@@ -91,7 +107,8 @@
     {{ result_band("ssh") }}
     <form class="action-form connect-form" method="post" action="/systems/{{ sid }}/ssh-key">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      {{ field("ssh_password", "SSH parolası (" ~ values.ssh_user ~ ")", type="password", attrs='autocomplete="off" required', input_name="password") }}
+      {{ target("ssh-target") }}
+      {{ field("ssh_password", "SSH parolası (" ~ values.ssh_user ~ ")", type="password", attrs='autocomplete="off" required aria-describedby="ssh-target"', input_name="password") }}
       <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-key") }}<span>SSH anahtarını kur</span></button></p>
     </form>
   </section>
@@ -105,8 +122,9 @@
       <div class="form-grid">
         {{ field("db_user", "DB kullanıcısı", hana.db_user, hana.get("errors", {}).get("db_user"), "Test için SYSTEM; kalıcı kullanım için salt okunur kullanıcı", attrs='autocomplete="off" autocapitalize="none" spellcheck="false"') }}
         {{ field("hostport", "host:port", hana.hostport, hana.get("errors", {}).get("hostport"), "ör. hana01.ornek:30015", attrs='autocomplete="off" autocapitalize="none" spellcheck="false"') }}
-        {{ field("hana_password", "DB parolası", type="password", attrs='autocomplete="off"', input_name="password") }}
       </div>
+      {{ target("hana-target") }}
+      {{ field("hana_password", "DB parolası", type="password", attrs='autocomplete="off" aria-describedby="hana-target"', input_name="password") }}
       <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-db") }}<span>HANA anahtarını kur</span></button></p>
     </form>
   </section>

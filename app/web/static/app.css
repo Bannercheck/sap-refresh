@@ -278,7 +278,7 @@ input, select, textarea {
   background: var(--field-bg);
 }
 textarea { resize: vertical; }
-input:disabled { background: var(--disabled-bg); color: var(--disabled-fg); }
+input:disabled, input[readonly] { background: var(--disabled-bg); color: var(--disabled-fg); }
 .field { margin: 0 0 .75rem; }
 .form-actions { margin: 0; }
 
@@ -584,3 +584,7 @@ code { overflow-wrap: anywhere; }
 .manual-command { margin: .25rem 0 0; padding: .5rem .75rem; border-radius: 10px; background: var(--inset); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-weight: 400; }
 .fingerprint { overflow-wrap: anywhere; }
 .connect-form input { max-width: none; }
+.connect-target { display: flex; align-items: flex-start; gap: .5rem; margin: .5rem 0 .75rem; padding: .625rem .875rem; border-radius: var(--radius-sm); background: var(--running-surface); border: 1px solid var(--st-running-line); border-left: 4px solid var(--st-running); overflow-wrap: anywhere; font-size: 1rem; }
+.connect-target .icon { flex: none; color: var(--st-running); margin-top: .125rem; }
+.connect-target code { font-size: 1rem; font-weight: 600; }
+.key-changed { margin-top: .5rem; }
