@@ -85,11 +85,11 @@ Kararlar:
   - SPNEGO için adım eklenmez: tablo adları bilinmiyor; mevcut `spnego` manual adımı kalır.
 - Mevcut manual adımlara `show` eklenir: `uconcockpit_kontrol` → `[httpurlloc]`, `komsu_rfc_testleri` → `[rfc_tablolari]`.
 
-- [ ] **Step 1: Başarısız testler.** Katalog: `enabled: false` adım yüklenir ve `enabled is False`; `enabled: "hayır"` → `CatalogError`; açık import + kapalı export → `CatalogError`; `show` bilinmeyen id / `manual` türünde id → `CatalogError`; `capture` komutsuz ya da 3 fazlı → `CatalogError`. Motor: kapalı adım için `start` satır açmaz, `plan` onu içermez. Capture: pre dosyası ve içerik; post + `diff.json` (eklenen/eksilen satır); `expect_no_diff` + fark → `failed`; exit 1, stderr boş, stdout'ta gizli değer → mesajda gizli değer yok; `commands()` runner çağırmaz. Depo kataloğu: yeni id'ler var ve `enabled is False`; `HANDLERS` altı türü içerir. CLI `plan` çıktısında `kapalı` satırları.
-- [ ] **Step 2:** `python3 -m pytest -q` → yeni testler FAIL.
-- [ ] **Step 3:** Uygula. README'ye `enabled`, `capture`, `show` için kısa bölüm.
-- [ ] **Step 4:** `python3 -m pytest -q` → tümü PASS.
-- [ ] **Step 5:** Commit `feat: capture adımı, katalogda enabled ve show`.
+- [x] **Step 1: Başarısız testler.** Katalog: `enabled: false` adım yüklenir ve `enabled is False`; `enabled: "hayır"` → `CatalogError`; açık import + kapalı export → `CatalogError`; `show` bilinmeyen id / `manual` türünde id → `CatalogError`; `capture` komutsuz ya da 3 fazlı → `CatalogError`. Motor: kapalı adım için `start` satır açmaz, `plan` onu içermez. Capture: pre dosyası ve içerik; post + `diff.json` (eklenen/eksilen satır); `expect_no_diff` + fark → `failed`; exit 1, stderr boş, stdout'ta gizli değer → mesajda gizli değer yok; `commands()` runner çağırmaz. Depo kataloğu: yeni id'ler var ve `enabled is False`; `HANDLERS` altı türü içerir. CLI `plan` çıktısında `kapalı` satırları.
+- [x] **Step 2:** `python3 -m pytest -q` → yeni testler FAIL.
+- [x] **Step 3:** Uygula. README'ye `enabled`, `capture`, `show` için kısa bölüm.
+- [x] **Step 4:** `python3 -m pytest -q` → tümü PASS.
+- [x] **Step 5:** Commit `feat: capture adımı, katalogda enabled ve show`.
 
 ### Task 2: Ortak servis katmanı, web veritabanı, kimlik doğrulama
 
@@ -144,9 +144,9 @@ Kararlar:
 - `authenticate`: kullanıcı yoksa da bir özet hesaplanır (zamanlama farkı vermemek için) ve `False` döner; kilitliyse doğru parolayla bile `False`; başarıda hata sayacı sıfırlanır.
 - Oturum belirteci `secrets.token_urlsafe(32)`; veritabanında belirtecin `sha256` özeti saklanır.
 
-- [ ] **Step 1: Başarısız testler.** service: `list_sids` ORNEK'i ve geçersiz adları atlar; `load_system_for` yanlış sid → `ServiceError`; `load_catalog_safe` bozuk katalogda `([], "<mesaj>")`; `read_diff` yok → `None`, bozuk → `ServiceError`; `read_pre` snapshot ve capture dosyalarını döndürür. webdb: kullanıcı ekle/çift ekleme hatası; 4 hata kilitlemez, 5. kilitler, 15 dk sonra açılır; oturum oluştur/oku, 8 saat sonra `None`, silince `None`, veritabanında ham belirteç yok; audit sırası ve `run_id` süzgeci. auth: özet biçimi, doğru/yanlış parola, aynı parola iki farklı özet verir; `authenticate` kilitliyken `False`. CLI: `user add` (getpass monkeypatch) kullanıcıyı ekler, kısa parola → 2, eşleşmeyen → 2; parola çıktıda görünmez.
-- [ ] **Step 2:** FAIL doğrula. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS (mevcut testler dahil).
-- [ ] **Step 5:** Commit `feat: servis katmanı, web veritabanı ve kimlik doğrulama`.
+- [x] **Step 1: Başarısız testler.** service: `list_sids` ORNEK'i ve geçersiz adları atlar; `load_system_for` yanlış sid → `ServiceError`; `load_catalog_safe` bozuk katalogda `([], "<mesaj>")`; `read_diff` yok → `None`, bozuk → `ServiceError`; `read_pre` snapshot ve capture dosyalarını döndürür. webdb: kullanıcı ekle/çift ekleme hatası; 4 hata kilitlemez, 5. kilitler, 15 dk sonra açılır; oturum oluştur/oku, 8 saat sonra `None`, silince `None`, veritabanında ham belirteç yok; audit sırası ve `run_id` süzgeci. auth: özet biçimi, doğru/yanlış parola, aynı parola iki farklı özet verir; `authenticate` kilitliyken `False`. CLI: `user add` (getpass monkeypatch) kullanıcıyı ekler, kısa parola → 2, eşleşmeyen → 2; parola çıktıda görünmez.
+- [x] **Step 2:** FAIL doğrula. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS (mevcut testler dahil).
+- [x] **Step 5:** Commit `feat: servis katmanı, web veritabanı ve kimlik doğrulama`.
 
 ### Task 3: Web uygulaması – giriş ve görüntüleme sayfaları
 
@@ -175,9 +175,9 @@ Kararlar:
 - `python -m app.cli serve [--host 127.0.0.1] [--port 8080] [--insecure-cookies]`: uvicorn'u başlatır. `--host` `127.0.0.1` değilse ve `--insecure-cookies` verilmişse hata verip çıkar (düz HTTP ile ağa açılmaz).
 - Bu task'ta stil yalnızca yapısal ve okunur düzeyde (anlamlı HTML, temel yerleşim); görsel tasarım Task 5'te.
 
-- [ ] **Step 1: Başarısız testler** (`TestClient`, geçici dizinde envanter + depo kataloğu + elle hazırlanmış çalıştırma): girişsiz `GET /` → 303 `/login`; girişsiz HTMX → 401 + `HX-Redirect`; yanlış parola → aynı hata metni, 5 hatadan sonra doğru parola da reddedilir; doğru giriş → çerez bayrakları (`HttpOnly`, `SameSite=Strict`, `Secure`); CSRF'siz `POST /logout` → 403; güvenlik başlıkları her yanıtta; çalıştırmalar listesi SID ve Türkçe durum adını gösterir; çalıştırma sayfası beş faz adını ve adım başlıklarını içerir; `/runs/999` → 404 sayfası; adım mesajı `<script>alert(1)</script>` → yanıtta `&lt;script&gt;` (Review Focus 4); bozuk katalogla `/runs/{id}` → 200 + uyarı bandı (Review Focus 5); fark sayfası değişen/eksik/yeni satırları gösterir, maskeli değer `sha256:` özetidir; rapor atlanan adımın gerekçesini ve işlem kaydını içerir; `serve --host 0.0.0.0 --insecure-cookies` → çıkış 2.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: web arayüzü – giriş ve görüntüleme`.
+- [x] **Step 1: Başarısız testler** (`TestClient`, geçici dizinde envanter + depo kataloğu + elle hazırlanmış çalıştırma): girişsiz `GET /` → 303 `/login`; girişsiz HTMX → 401 + `HX-Redirect`; yanlış parola → aynı hata metni, 5 hatadan sonra doğru parola da reddedilir; doğru giriş → çerez bayrakları (`HttpOnly`, `SameSite=Strict`, `Secure`); CSRF'siz `POST /logout` → 403; güvenlik başlıkları her yanıtta; çalıştırmalar listesi SID ve Türkçe durum adını gösterir; çalıştırma sayfası beş faz adını ve adım başlıklarını içerir; `/runs/999` → 404 sayfası; adım mesajı `<script>alert(1)</script>` → yanıtta `&lt;script&gt;` (Review Focus 4); bozuk katalogla `/runs/{id}` → 200 + uyarı bandı (Review Focus 5); fark sayfası değişen/eksik/yeni satırları gösterir, maskeli değer `sha256:` özetidir; rapor atlanan adımın gerekçesini ve işlem kaydını içerir; `serve --host 0.0.0.0 --insecure-cookies` → çıkış 2.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: web arayüzü – giriş ve görüntüleme`.
 
 ### Task 4: Web uygulaması – işlemler ve arka plan çalıştırma
 
@@ -205,9 +205,9 @@ Kararlar:
 - İşlem kaydı eylem adları: `login`, `logout`, `start`, `advance`, `advance_error`, `confirm_restore`, `confirm_restore_rejected`, `done`, `retry`, `skip`.
 - Manual adım `waiting` iken talimat metni ve `params.show` içindeki adımların ön hazırlık kaydı (`read_pre`) adımın altında tablo olarak gösterilir.
 
-- [ ] **Step 1: Başarısız testler.** actions: `POST /runs` çalıştırma açar ve işlem kaydına `start` + kullanıcı adı yazar; bilinmeyen SID → hata bandı; `advance` sonrası (`worker.wait`) adımlar ilerler; `confirm-restore` yanlış SID → durum değişmez + `confirm_restore_rejected`; doğru SID → `POST`; `skip` gerekçesiz → hata bandı, adım değişmez; `done` `waiting` olmayan adımda → hata bandı; CSRF'siz her POST → 403 ve durum değişmez (Review Focus 1); çalışan bir `advance` varken ikinci `advance` → bant, handler bir kez çağrılır (Review Focus 2; bir `threading.Event` ile bekletilen sahte runner); runner `RuntimeError` fırlatır → sunucu yanıt vermeye devam eder, `advance_error` kaydı ve bant (Review Focus 3); manual adım `waiting` iken `show` adımının ön hazırlık satırları sayfada. e2e: depodaki katalog ve tablo başına çıktı veren `FakeRunner` ile HTTP üzerinden giriş → başlat → ilerle → manual onaylar → restore onayı → ilerle … → sayfada "Tamamlandı"; rapor sayfası 200 ve tüm adımları içerir; `DBCON` parolasının ham değeri ziyaret edilen hiçbir sayfada yok.
-- [ ] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
-- [ ] **Step 5:** Commit `feat: web arayüzü – işlemler ve arka plan çalıştırma`.
+- [x] **Step 1: Başarısız testler.** actions: `POST /runs` çalıştırma açar ve işlem kaydına `start` + kullanıcı adı yazar; bilinmeyen SID → hata bandı; `advance` sonrası (`worker.wait`) adımlar ilerler; `confirm-restore` yanlış SID → durum değişmez + `confirm_restore_rejected`; doğru SID → `POST`; `skip` gerekçesiz → hata bandı, adım değişmez; `done` `waiting` olmayan adımda → hata bandı; CSRF'siz her POST → 403 ve durum değişmez (Review Focus 1); çalışan bir `advance` varken ikinci `advance` → bant, handler bir kez çağrılır (Review Focus 2; bir `threading.Event` ile bekletilen sahte runner); runner `RuntimeError` fırlatır → sunucu yanıt vermeye devam eder, `advance_error` kaydı ve bant (Review Focus 3); manual adım `waiting` iken `show` adımının ön hazırlık satırları sayfada. e2e: depodaki katalog ve tablo başına çıktı veren `FakeRunner` ile HTTP üzerinden giriş → başlat → ilerle → manual onaylar → restore onayı → ilerle … → sayfada "Tamamlandı"; rapor sayfası 200 ve tüm adımları içerir; `DBCON` parolasının ham değeri ziyaret edilen hiçbir sayfada yok.
+- [x] **Step 2:** FAIL. - [ ] **Step 3:** Uygula. - [ ] **Step 4:** PASS.
+- [x] **Step 5:** Commit `feat: web arayüzü – işlemler ve arka plan çalıştırma`.
 
 ### Task 5: Liquid Glass tasarım, erişilebilirlik, görsel doğrulama
 
@@ -222,8 +222,8 @@ Kararlar:
 - `scripts/seed_demo.py`: geçici bir veri dizininde demo kullanıcı ve `FakeRunner` ile farklı durumlarda (çalışan, restore bekleyen, hatalı adımı olan, tamamlanmış) çalıştırmalar üretir; gerçek sistem gerekmez. Demo parolası betik çalışırken rastgele üretilir ve yalnızca betiğin çıktısına yazılır.
 - `scripts/ui_check.py` (Playwright, `chromium.launch()`): demo veriye karşı çalışan sunucuda giriş → çalıştırmalar → çalıştırma → fark → rapor sayfalarını 1280 ve 360 px genişlikte, açık ve koyu temada dolaşır; her sayfada şunları ölçer ve ihlalde sıfır olmayan kodla çıkar: (a) `document.documentElement.scrollWidth <= innerWidth`, (b) görünür her `a, button, input, select, textarea` için sınırlayıcı kutu ≥ 44×44, (c) görünür metin öğelerinde hesaplanan metin/arka plan kontrastı ≥ 4.5 (büyük metinde 3) — yarı saydam arka planlar atalarla birleştirilerek hesaplanır, (d) sayfada emoji karakteri yok. Ekran görüntülerini verilen çıktı dizinine `deviceScaleFactor: 2` ile kaydeder.
 
-- [ ] **Step 1:** `scripts/seed_demo.py` ve `scripts/ui_check.py` yazılır; mevcut (stilsiz) arayüze karşı çalıştırılır → ihlallerle FAIL (kanıt rapora).
-- [ ] **Step 2:** Tasarım uygulanır.
-- [ ] **Step 3:** `python3 scripts/ui_check.py --out <dizin>` → 0 ihlal, çıkış 0; ekran görüntüleri üretilir.
-- [ ] **Step 4:** `python3 -m pytest -q` → tümü PASS (şablon değişiklikleri testleri bozmamış).
-- [ ] **Step 5:** Commit `feat: Liquid Glass arayüz ve erişilebilirlik denetimi`.
+- [x] **Step 1:** `scripts/seed_demo.py` ve `scripts/ui_check.py` yazılır; mevcut (stilsiz) arayüze karşı çalıştırılır → ihlallerle FAIL (kanıt rapora).
+- [x] **Step 2:** Tasarım uygulanır.
+- [x] **Step 3:** `python3 scripts/ui_check.py --out <dizin>` → 0 ihlal, çıkış 0; ekran görüntüleri üretilir.
+- [x] **Step 4:** `python3 -m pytest -q` → tümü PASS (şablon değişiklikleri testleri bozmamış).
+- [x] **Step 5:** Commit `feat: Liquid Glass arayüz ve erişilebilirlik denetimi`.
