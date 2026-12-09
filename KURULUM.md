@@ -1,0 +1,91 @@
+# Kurulum (RHEL 8, x86_64)
+
+Paket kendi Python'unu (CPython 3.12, glibc ≥ 2.17) ve bağımlılıklarını içerir; sistem Python'u
+ve internet gerekmez. Gerekenler: `openssl` (sertifika için), `systemd`, `runuser`, `flock`.
+
+## Kurulum
+
+```sh
+sha256sum -c sap-refresh-<sürüm>-linux-x86_64.tar.gz.sha256
+tar xzf sap-refresh-<sürüm>-linux-x86_64.tar.gz
+cd sap-refresh-<sürüm>
+sudo ./install.sh
+```
+
+Kurulanlar:
+
+| Yol | İçerik |
+|---|---|
+| `/opt/sap-refresh/releases/<sürüm>/`, `current` | kod, Python, adım kataloğu (`steps/`) |
+| `/var/lib/sap-refresh/` (700, `saprefresh`) | `data/` (veritabanları), `inventory/`, `tls/`, `backups/` |
+| `/usr/local/bin/sap-refresh` | komut sarmalayıcısı (root ile çağrılınca `saprefresh` olarak çalışır) |
+| `/usr/local/bin/sap-refresh-update` | güncelleme ve geri dönüş |
+| `/etc/sap-refresh/sap-refresh.conf` | kurulum yolları |
+| `/etc/systemd/system/sap-refresh.service` | servis: `https://<makine>:8443/` |
+
+Yollar ve port ortam değişkenleriyle değişir: `SAP_REFRESH_PREFIX`, `SAP_REFRESH_STATE_DIR`,
+`SAP_REFRESH_USER`, `SAP_REFRESH_BIN_DIR`, `SAP_REFRESH_PORT` (ör. `sudo SAP_REFRESH_PORT=9443 ./install.sh`).
+`install.sh` yeniden çalıştırılabilir; veri dizinine ve var olan sertifikaya dokunmaz.
+
+Envanter: `/var/lib/sap-refresh/inventory/ORNEK.yaml` dosyasını `<SID>.yaml` olarak kopyalayıp
+doldurun (`sudo -u saprefresh cp ...`). Komutlar: `sudo sap-refresh plan --sid C4Q` vb.
+
+## İlk kullanıcı
+
+Kurulum sonunda kullanıcı yoksa sorulur. Sonradan:
+
+```sh
+sudo sap-refresh user add ayse      # parola iki kez sorulur, en az 12 karakter
+```
+
+## Sertifika
+
+İlk kurulumda kendinden imzalı sertifika üretilir (CN ve SAN: makine adı, SAN: 127.0.0.1;
+825 gün). Kurum sertifikasıyla değiştirmek için:
+
+```sh
+sudo install -o saprefresh -g saprefresh -m 644 sunucu.pem  /var/lib/sap-refresh/tls/cert.pem
+sudo install -o saprefresh -g saprefresh -m 600 sunucu.key  /var/lib/sap-refresh/tls/key.pem
+sudo systemctl restart sap-refresh
+```
+
+`cert.pem` ara sertifikaları da (sunucu sertifikasından sonra) içerebilir.
+
+## Güvenlik duvarı ve SELinux
+
+- firewalld açıksa kurulum, portu açan komutu yalnızca yazdırır:
+  `firewall-cmd --permanent --add-port=8443/tcp && firewall-cmd --reload`.
+- SELinux (enforcing): servis `unconfined_service_t` alanında çalışır; ek kural gerekmez. Kod
+  kopyalanırken etiket kaynaktan taşınmaz, `restorecon` uygulanır. Sorun olursa:
+  `sudo restorecon -Rv /opt/sap-refresh /usr/local/bin/sap-refresh*` ve
+  `sudo ausearch -m avc -ts recent`.
+
+## Güncelleme
+
+```sh
+sudo sap-refresh-update sap-refresh-<yeni>-linux-x86_64.tar.gz
+```
+
+`.sha256` dosyası paketin yanında olmalı (ya da `--sha256 <özet>`; doğrulamasız: `--force`).
+Süren bir çalıştırma (çalışan adım) varsa güncelleme reddedilir. Veritabanları
+`/var/lib/sap-refresh/backups/<zaman>-<eski sürüm>/` altına yedeklenir, servis yeni sürümle
+başlar ve `/healthz` 30 saniye içinde yeni sürümü göstermezse eski sürüm ve yedek otomatik geri
+gelir. Son 3 sürüm ve son 5 yedek saklanır. Durum: `sudo sap-refresh-update --status`.
+
+## Geri dönüş
+
+```sh
+sudo sap-refresh-update --rollback              # yalnızca kod: önceki sürüm
+sudo sap-refresh-update --rollback --restore-db # veritabanını da o sürümden alınan yedeğe döndür
+```
+
+Yeni sürüm veritabanı şemasını yükselttiyse eski sürüm "veritabanı daha yeni bir sürümle
+oluşturulmuş" hatasıyla açılmaz; o durumda `--restore-db` kullanın (yedekten sonraki kayıtlar
+kaybolur).
+
+## Kaldırma
+
+```sh
+sudo /opt/sap-refresh/current/uninstall.sh          # veri ve kullanıcı korunur
+sudo /opt/sap-refresh/current/uninstall.sh --purge  # veri dizini ve kullanıcı da silinir
+```

@@ -6,7 +6,9 @@ Okuma yalnızca `hdbsql` ile (salt okunur), yazma yalnızca `R3trans` ile yapıl
 
 ## Kurulum
 
-Python 3.12 veya üstü gerekir.
+Sunucuya paketle kurulum (RHEL 8, kendi Python'uyla, systemd servisi, TLS, güncelleme ve geri dönüş): [KURULUM.md](KURULUM.md). Paket `scripts/build_package.sh` ile derlenir, uçtan uca sınaması `scripts/package_e2e.sh`.
+
+Geliştirme için Python 3.12 veya üstü gerekir.
 
 ```sh
 pip install -e '.[dev]'
@@ -44,9 +46,12 @@ python -m app.cli [--inventory inventory] [--catalog steps] [--data data] <komut
 | `retry RUN STEP PHASE` | Başarısız adımı yeniden denenecek yapar |
 | `skip RUN STEP PHASE --reason METİN` | Adımı gerekçeyle atlar |
 | `diff RUN STEP` | Snapshot adımının öncesi/sonrası farkını basar (değişen, eksik, yeni) |
-| `serve [--host 127.0.0.1] [--port 8080] [--insecure-cookies]` | Web arayüzünü başlatır (aşağıya bakın) |
+| `serve [--host 127.0.0.1] [--port 8080] [--insecure-cookies] [--tls-cert PEM --tls-key PEM]` | Web arayüzünü başlatır (aşağıya bakın) |
+| `version` | Sürümü basar (`VERSION` dosyası, yoksa pyproject sürümü + `-dev`) |
+| `busy` | Çalışan adım varsa listeler; çıkış 0: boşta, 1: meşgul |
+| `backup HEDEF` | `state.db` ve `web.db`'nin tutarlı kopyasını boş `HEDEF` dizinine alır |
 
-Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
+Dizinler bayrak > ortam değişkeni (`SAP_REFRESH_INVENTORY`, `SAP_REFRESH_STEPS`, `SAP_REFRESH_DATA`) > varsayılan sırasıyla belirlenir. Veritabanları `PRAGMA user_version` ile sürümlenir; daha yeni bir sürümle oluşturulmuş veritabanı açılmaz. Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
 
 ## Web arayüzü
 
@@ -55,7 +60,7 @@ python -m app.cli user add ayse          # parola iki kez sorulur, en az 12 kara
 python -m app.cli serve --insecure-cookies   # yalnızca bu makineden: http://127.0.0.1:8080
 ```
 
-- Girişsiz yalnızca `/login` ve `/static/*` açıktır. Oturum çerezi (`sr_session`) `HttpOnly`, `SameSite=Strict` ve varsayılan olarak `Secure`'dur; `Secure` çerez düz HTTP üzerinden geri gönderilmez. Bu yüzden `serve` ağa açılacaksa (`--host 127.0.0.1` dışında) önüne TLS sonlandıran bir ters vekil koyun; `--insecure-cookies` yalnızca `--host 127.0.0.1` ile kabul edilir, aksi hâlde komut çıkış kodu 2 ile durur.
+- Girişsiz yalnızca `/login`, `/healthz` (`{"status":"ok","version":...}`) ve `/static/*` açıktır. Oturum çerezi (`sr_session`) `HttpOnly`, `SameSite=Strict` ve varsayılan olarak `Secure`'dur; `Secure` çerez düz HTTP üzerinden geri gönderilmez. Bu yüzden `serve` ağa açılacaksa (`127.0.0.1`/`localhost`/`::1` dışında) `--tls-cert` ve `--tls-key` zorunludur; `--insecure-cookies` yalnızca bu yerel adreslerle kabul edilir, aksi hâlde komut çıkış kodu 2 ile durur.
 - 5 hatalı girişte hesap 15 dakika kilitlenir; hata mesajı kilit durumunu ayırt etmez. Başarılı giriş ve çıkış işlem kaydına yazılır.
 - Sayfalar: çalıştırmalar listesi, sistem başına komut dökümü (`/plan/<SID>`), çalıştırma sayfası (faz şeridi, faz başına adımlar, kapalı adımlar; açıkken 2 saniyede bir yenilenir), snapshot farkı, yazdırılabilir teslim raporu ve işlem kaydı.
 - Dış kaynak yok: betik (`htmx.min.js` 2.x), stil ve ikonlar `app/web/static/` altından sunulur.

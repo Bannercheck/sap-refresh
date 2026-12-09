@@ -1,0 +1,284 @@
+#!/bin/bash
+# sap-refresh güncelleme ve geri dönüş (root).
+#
+#   sap-refresh-update [--sha256 <özet>] [--force] <paket.tar.gz>
+#   sap-refresh-update --rollback [--restore-db]
+#   sap-refresh-update --status
+#
+# Ortak seçenekler: --root <dizin> (sınama için kök öneki), --no-systemd (servis yerine
+# SAP_REFRESH_STOP_CMD / SAP_REFRESH_START_CMD kancaları çalışır).
+# Yollar install.sh'nin yazdığı <conf>/sap-refresh.conf dosyasından okunur; ortam
+# değişkenleri (SAP_REFRESH_PREFIX, _STATE_DIR, _USER, _BIN_DIR, _PORT) önceliklidir.
+#
+# Güncelleme sırası: özet doğrulama -> VERSION -> süren çalıştırma yoksa -> veritabanı yedeği
+# (<veri>/backups/<zaman>-<eski sürüm>/) -> servis durur -> releases/<sürüm> -> current atomik
+# değişir -> servis başlar -> /healthz 30 sn içinde ok ve sürüm eşleşmeli; değilse eski sürüm
+# ve yedek geri gelir, çıkış kodu 1. Son 3 sürüm ve son 5 yedek saklanır.
+set -euo pipefail
+umask 022
+
+KEEP_RELEASES=3
+KEEP_BACKUPS=5
+HEALTH_TIMEOUT=${SAP_REFRESH_HEALTH_TIMEOUT:-30}
+
+die() { echo "Hata: $*" >&2; exit 1; }
+note() { echo "==> $*"; }
+warn() { echo "Uyarı: $*" >&2; }
+
+ROOT=""
+MODE=""
+PKG=""
+SHA=""
+FORCE=0
+RESTORE_DB=0
+NO_SYSTEMD=0
+while (($#)); do
+  case $1 in
+    --root) [[ $# -ge 2 ]] || die "--root bir dizin ister"; ROOT=$2; shift 2 ;;
+    --root=*) ROOT=${1#--root=}; shift ;;
+    --no-systemd) NO_SYSTEMD=1; shift ;;
+    --sha256) [[ $# -ge 2 ]] || die "--sha256 bir özet ister"; SHA=$2; shift 2 ;;
+    --force) FORCE=1; shift ;;
+    --rollback) MODE=rollback; shift ;;
+    --restore-db) RESTORE_DB=1; shift ;;
+    --status) MODE=status; shift ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -*) die "bilinmeyen seçenek: $1" ;;
+    *) [[ -z $PKG ]] || die "tek paket verin"; PKG=$1; MODE=${MODE:-update}; shift ;;
+  esac
+done
+[[ -n $MODE ]] || die "kullanım: sap-refresh-update <paket.tar.gz> | --rollback [--restore-db] | --status"
+[[ $MODE != update || -n $PKG ]] || die "paket verin"
+if [[ $MODE != update && -n $PKG ]]; then die "--$MODE ile paket verilmez"; fi
+((RESTORE_DB == 0)) || [[ $MODE == rollback ]] || die "--restore-db yalnızca --rollback ile"
+
+if [[ -n $ROOT ]]; then ROOT=$(cd "$ROOT" && pwd); fi
+CONF="$ROOT${SAP_REFRESH_CONF_DIR:-/etc/sap-refresh}/sap-refresh.conf"
+# shellcheck source=/dev/null
+if [[ -f $CONF ]]; then . "$CONF"; fi
+PREFIX=${SAP_REFRESH_PREFIX:-/opt/sap-refresh}
+STATE=${SAP_REFRESH_STATE_DIR:-/var/lib/sap-refresh}
+SVC_USER=${SAP_REFRESH_USER-saprefresh}
+BIN_DIR=${SAP_REFRESH_BIN_DIR:-/usr/local/bin}
+PORT=${SAP_REFRESH_PORT:-8443}
+SYSTEMD=${SAP_REFRESH_SYSTEMD:-1}
+if ((NO_SYSTEMD)); then SYSTEMD=0; fi
+
+R_PREFIX=$ROOT$PREFIX
+R_STATE=$ROOT$STATE
+WRAPPER=$ROOT$BIN_DIR/sap-refresh
+REL_DIR=$R_PREFIX/releases
+[[ -d $REL_DIR ]] || die "kurulum bulunamadı: $REL_DIR (önce install.sh)"
+
+link_version() { [[ -L $R_PREFIX/$1 ]] && basename "$(readlink "$R_PREFIX/$1")" || true; }
+set_link() {  # set_link <ad> <sürüm>: atomik
+  ln -sfn "releases/$2" "$R_PREFIX/$1.tmp"
+  mv -T "$R_PREFIX/$1.tmp" "$R_PREFIX/$1"
+}
+
+svc() {  # svc start|stop
+  if ((SYSTEMD)); then
+    systemctl "$1" sap-refresh.service 9>&-
+  else
+    local hook
+    if [[ $1 == start ]]; then hook=${SAP_REFRESH_START_CMD:-}; else hook=${SAP_REFRESH_STOP_CMD:-}; fi
+    # 9>&-: kilit tanımlayıcısı başlatılan sürece geçmesin
+    if [[ -n $hook ]]; then bash -c "$hook" 9>&-; else warn "systemd yok ve SAP_REFRESH_${1^^}_CMD tanımsız; servis $1 atlandı"; fi
+  fi
+}
+
+health() {  # health <beklenen sürüm>: paket içi Python ile, curl'süz
+  "$R_PREFIX/current/python/bin/python3" -I - "$PORT" "$1" "$HEALTH_TIMEOUT" <<'EOF'
+import json, ssl, sys, time, urllib.request
+port, want, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE  # yalnızca 127.0.0.1; sertifika kendinden imzalı olabilir
+deadline, last = time.monotonic() + timeout, "yanıt yok"
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen(f"https://127.0.0.1:{port}/healthz", context=ctx,
+                                    timeout=3) as r:
+            data = json.load(r)
+        if data.get("status") == "ok" and data.get("version") == want:
+            print(f"sağlık: ok, sürüm {want}")
+            sys.exit(0)
+        last = f"yanıt {data!r}"
+    except Exception as exc:  # bağlantı reddi, TLS, JSON
+        last = str(exc)
+    time.sleep(1)
+print(f"sağlık denetimi başarısız ({timeout:.0f} sn): {last}", file=sys.stderr)
+sys.exit(1)
+EOF
+}
+
+own() { if [[ -n $SVC_USER ]]; then chown "$SVC_USER:" "$@"; fi; }
+
+backup_db() {  # backup_db <sürüm> -> yedek dizinini yazdırır
+  local dir
+  dir="$R_STATE/backups/$(date -u +%Y%m%dT%H%M%S.%3NZ)-$1"
+  "$WRAPPER" backup "$dir" >&2 || die "veritabanı yedeği alınamadı: $dir"
+  echo "$dir"
+}
+
+restore_db() {  # servis durmuşken
+  local f
+  for f in state.db web.db; do
+    [[ -f $1/$f ]] || continue
+    rm -f "$R_STATE/data/$f-journal" "$R_STATE/data/$f-wal" "$R_STATE/data/$f-shm"
+    cp "$1/$f" "$R_STATE/data/$f.geri"
+    chmod 600 "$R_STATE/data/$f.geri"
+    own "$R_STATE/data/$f.geri"
+    mv -f "$R_STATE/data/$f.geri" "$R_STATE/data/$f"
+  done
+  note "veritabanı geri yüklendi: $1"
+}
+
+check_idle() {
+  local rc=0
+  "$WRAPPER" busy || rc=$?
+  case $rc in
+    0) ;;
+    1) die "devam eden çalıştırma var (yukarıda); bitmesini bekleyin" ;;
+    *) die "süren çalıştırma denetimi başarısız (çıkış $rc)" ;;
+  esac
+}
+
+prune() {
+  local cur prev d n=0
+  cur=$(link_version current)
+  prev=$(link_version previous)
+  # shellcheck disable=SC2012
+  ls -1t "$REL_DIR" | while read -r d; do
+    [[ $d != .* && -d $REL_DIR/$d ]] || continue
+    if [[ $d == "$cur" || $d == "$prev" ]]; then n=$((n + 1)); continue; fi
+    if ((n < KEEP_RELEASES)); then n=$((n + 1)); else rm -rf "${REL_DIR:?}/$d"; note "eski sürüm silindi: $d"; fi
+  done
+  # shellcheck disable=SC2012
+  ls -1r "$R_STATE/backups" 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | while read -r d; do
+    rm -rf "${R_STATE:?}/backups/$d"
+    note "eski yedek silindi: $d"
+  done
+}
+
+status() {
+  local cur prev d mark
+  cur=$(link_version current)
+  prev=$(link_version previous)
+  echo "kurulu sürüm: ${cur:-yok}"
+  echo "önceki sürüm: ${prev:-yok}"
+  echo "sürümler:"
+  # shellcheck disable=SC2012
+  ls -1t "$REL_DIR" | while read -r d; do
+    [[ $d != .* ]] || continue
+    mark=""
+    [[ $d != "$cur" ]] || mark=" (current)"
+    [[ $d != "$prev" ]] || mark=" (previous)"
+    echo "  $d$mark"
+  done
+  echo "yedekler ($R_STATE/backups):"
+  # shellcheck disable=SC2012
+  ls -1r "$R_STATE/backups" 2>/dev/null | sed 's/^/  /' || true
+  if ((SYSTEMD)); then
+    echo "servis: $(systemctl is-active sap-refresh.service 2>/dev/null || true)"
+  else
+    echo "servis: systemd kullanılmıyor"
+  fi
+}
+
+if [[ $MODE == status ]]; then status; exit 0; fi
+if [[ -z $ROOT && $(id -u) -ne 0 ]]; then die "root olarak çalıştırın"; fi
+command -v flock >/dev/null || die "flock bulunamadı (util-linux)"
+exec 9>"$R_PREFIX/.update.lock"
+flock -n 9 || die "başka bir güncelleme sürüyor"
+
+OLD=$(link_version current)
+[[ -n $OLD && -d $REL_DIR/$OLD ]] || die "kurulu sürüm bulunamadı (current bağı)"
+PREV=$(link_version previous)
+
+if [[ $MODE == rollback ]]; then
+  [[ -n $PREV && -d $REL_DIR/$PREV && $PREV != "$OLD" ]] || die "dönülecek önceki sürüm yok"
+  check_idle
+  src_backup=""
+  if ((RESTORE_DB)); then
+    # shellcheck disable=SC2012
+    src_backup=$(ls -1d "$R_STATE/backups/"*-"$PREV" 2>/dev/null | sort | tail -n1 || true)
+    [[ -n $src_backup ]] || die "$PREV sürümünden alınmış yedek yok; --restore-db olmadan deneyin"
+    safety=$(backup_db "$OLD")
+    note "geri dönüş öncesi yedek: $safety"
+  fi
+  note "geri dönüş: $OLD -> $PREV"
+  svc stop
+  set_link current "$PREV"
+  set_link previous "$OLD"
+  if ((RESTORE_DB)); then restore_db "$src_backup"; fi
+  svc start
+  if health "$PREV"; then
+    note "geri dönüş tamam: $PREV"
+    exit 0
+  fi
+  echo "Geri dönüş başarısız; $OLD sürümüne dönülüyor" >&2
+  svc stop || true
+  set_link current "$OLD"
+  if [[ -n $PREV ]]; then set_link previous "$PREV"; fi
+  if ((RESTORE_DB)); then restore_db "$safety"; fi
+  svc start
+  health "$OLD" || true
+  exit 1
+fi
+
+# --- güncelleme ---
+[[ -f $PKG ]] || die "paket yok: $PKG"
+actual=$(sha256sum "$PKG" | awk '{print $1}')
+if [[ -z $SHA && -f $PKG.sha256 ]]; then SHA=$(awk 'NR == 1 {print $1}' "$PKG.sha256"); fi
+if [[ -n $SHA ]]; then
+  [[ ${SHA,,} == "$actual" ]] || die "sha256 uyuşmuyor: beklenen $SHA, paket $actual"
+  note "sha256 doğrulandı: $actual"
+elif ((FORCE)); then
+  warn "özet doğrulanmadı (.sha256 yok, --force verildi): $actual"
+else
+  die "$PKG.sha256 yok; --sha256 <özet> verin ya da doğrulamadan geçmek için --force"
+fi
+
+STAGING=$(mktemp -d "$REL_DIR/.staging.XXXXXX")
+trap 'rm -rf "$STAGING"' EXIT
+tar -xzf "$PKG" -C "$STAGING" --no-same-owner
+mapfile -t tops < <(ls -1A "$STAGING")
+[[ ${#tops[@]} -eq 1 && -d $STAGING/${tops[0]} ]] || die "paket yapısı beklenmedik (tek üst dizin olmalı)"
+NEWSRC=$STAGING/${tops[0]}
+[[ -f $NEWSRC/VERSION && -x $NEWSRC/python/bin/python3 && -d $NEWSRC/app ]] || die "pakette VERSION, python/ ya da app/ yok"
+NEW=$(<"$NEWSRC/VERSION")
+[[ $NEW =~ ^[0-9A-Za-z.+_-]+$ ]] || die "paketteki VERSION geçersiz: $NEW"
+[[ $NEW != "$OLD" ]] || die "$NEW zaten kurulu"
+note "güncelleme: $OLD -> $NEW"
+
+check_idle
+BACKUP=$(backup_db "$OLD")
+note "yedek: $BACKUP"
+
+svc stop
+rm -rf "${REL_DIR:?}/$NEW"
+mv -T "$NEWSRC" "$REL_DIR/$NEW"
+if [[ -z $ROOT ]] && command -v restorecon >/dev/null; then restorecon -R "$REL_DIR/$NEW" || true; fi
+set_link current "$NEW"
+set_link previous "$OLD"
+svc start
+if health "$NEW"; then
+  prune
+  note "güncelleme tamam: $NEW (geri dönüş: sap-refresh-update --rollback)"
+  exit 0
+fi
+
+echo "Güncelleme başarısız; $OLD sürümüne ve yedeğe dönülüyor" >&2
+svc stop || true
+set_link current "$OLD"
+if [[ -n $PREV ]]; then set_link previous "$PREV"; else rm -f "$R_PREFIX/previous"; fi
+restore_db "$BACKUP"
+rm -rf "${REL_DIR:?}/$NEW"
+svc start
+if health "$OLD"; then
+  echo "Eski sürüm ($OLD) ayakta; güncelleme uygulanmadı" >&2
+else
+  echo "UYARI: eski sürüm de sağlık denetiminden geçmedi; servisi elle denetleyin" >&2
+fi
+exit 1

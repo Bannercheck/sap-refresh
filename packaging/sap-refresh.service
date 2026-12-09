@@ -1,0 +1,23 @@
+# install.sh @...@ yer tutucularını doldurarak kurar. systemd 239 (RHEL 8) ile uyumlu.
+[Unit]
+Description=SAP refresh web arayüzü
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@SVC_USER@
+Group=@SVC_GROUP@
+ExecStart=@BIN_DIR@/sap-refresh serve --host 0.0.0.0 --port @PORT@ --tls-cert @STATE_DIR@/tls/cert.pem --tls-key @STATE_DIR@/tls/key.pem
+WorkingDirectory=@STATE_DIR@
+Environment=HOME=@STATE_DIR@
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=@STATE_DIR@
+
+[Install]
+WantedBy=multi-user.target

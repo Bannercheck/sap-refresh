@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.dbschema import migrate, script
+
 RUN_STATES = ("PRE", "WAIT_RESTORE", "POST", "CHECK", "DONE")
 STEP_STATUSES = ("pending", "running", "ok", "failed", "waiting", "skipped")
 _FINISHED = ("ok", "failed", "skipped", "waiting")
@@ -30,6 +32,9 @@ CREATE TABLE IF NOT EXISTS steps (
     PRIMARY KEY (run_id, step_id, phase)
 );
 """
+
+# Sürüm 1: ilk şema. Yeni geçişler listenin sonuna eklenir.
+_MIGRATIONS = [script(_SCHEMA)]
 
 
 @dataclass(frozen=True)
@@ -59,8 +64,8 @@ def _now() -> str:
 class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
-        with self._tx() as c:
-            c.executescript(_SCHEMA)
+        with closing(sqlite3.connect(self.path)) as c:
+            migrate(c, _MIGRATIONS, self.path.name)
 
     @contextmanager
     def _tx(self):

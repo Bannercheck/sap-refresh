@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 inventory/*.yaml
 !inventory/ORNEK.yaml
+dist/
