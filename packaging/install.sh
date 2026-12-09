@@ -22,6 +22,16 @@ set -euo pipefail
 umask 022
 
 die() { echo "Hata: $*" >&2; exit 1; }
+# hostname komutu en küçük kurulumlarda bulunmayabilir.
+machine_name() {
+  local h
+  h=$(hostname -f 2>/dev/null || true)
+  [[ -n $h ]] || h=$(hostname 2>/dev/null || true)
+  [[ -n $h ]] || h=$(uname -n 2>/dev/null || true)
+  [[ -n $h ]] || h=localhost
+  printf '%s\n' "$h"
+}
+
 note() { echo "==> $*"; }
 
 ROOT=""
@@ -139,8 +149,7 @@ if [[ -e $CERT ]]; then
 else
   [[ ! -e $KEY ]] || die "$KEY var ama $CERT yok; anahtarı taşıyın ya da sertifikayı koyun"
   command -v openssl >/dev/null || die "openssl bulunamadı: 'dnf install openssl' ile kurun ya da $CERT ve $KEY dosyalarını kendiniz koyun"
-  host=$(hostname -f 2>/dev/null || true)
-  [[ -n $host ]] || host=$(hostname)
+  host=$(machine_name)
   host=${host:0:64}
   [[ $host =~ ^[A-Za-z0-9.-]+$ ]] || die "makine adı sertifika için uygun değil: $host"
   cnf=$(mktemp)
@@ -220,4 +229,4 @@ if [[ -z $ROOT ]] && command -v firewall-cmd >/dev/null && firewall-cmd --state 
   note "firewalld açık; port $PORT için (kendiniz çalıştırın):"
   echo "    firewall-cmd --permanent --add-port=$PORT/tcp && firewall-cmd --reload"
 fi
-note "tamam: https://$(hostname -f 2>/dev/null || hostname):$PORT/"
+note "tamam: https://$(machine_name):$PORT/"
