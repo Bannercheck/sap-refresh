@@ -32,12 +32,12 @@ def test_plan_lists_disabled_steps_after_commands(dirs, capsys):
     assert main([*dirs, "plan", "--sid", "XYZ"], runner_factory=no_factory) == 0
     lines = capsys.readouterr().out.splitlines()
     disabled = [line for line in lines if line.startswith("kapalı")]
-    assert "kapalı  cors_parametre  CORS parametresi" in disabled
     assert {line.split()[1] for line in disabled} == {
-        "cors_parametre", "strustsso2_tablolari", "strustsso2_export", "strustsso2_import"}
+        "strustsso2_tablolari", "strustsso2_export", "strustsso2_import"}
     first = lines.index(disabled[0])
     assert all(line.startswith("kapalı") for line in lines[first:])
-    assert not any("sappfpar" in line for line in lines)
+    assert any("sappfpar pf=/usr/sap/XYZ/SYS/profile/DEFAULT.PFL icf/cors_enabled" in line
+               for line in lines[:first])
 
 
 def test_unknown_sid_exits_2(dirs, capsys):

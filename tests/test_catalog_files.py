@@ -11,8 +11,9 @@ PILOT_IDS = [
     "rfc_export", "spnego", "strustsso2", "saml2_export", "uconcockpit", "papm",
     "secstore_temizlik", "rfc_import", "saml2_import", "sda_baglanti",
     "uconcockpit_kontrol", "papm_kontrol", "komsu_rfc_testleri",
+    "cors_parametre", "cors_enabled_kontrol",
 ]
-NEW_DISABLED_IDS = ["cors_parametre", "strustsso2_tablolari", "strustsso2_export",
+NEW_DISABLED_IDS = ["strustsso2_tablolari", "strustsso2_export",
                     "strustsso2_import"]
 SSO2_TABLES = ["SSF_PSE_H", "SSF_PSE_D", "TWPSSO2ACL", "SNCSYSACL"]
 RFC_TABLES = [
@@ -41,9 +42,22 @@ def test_cors_parametre_is_capture():
     step = _by_id()["cors_parametre"]
     assert step.type == "capture"
     assert step.phases == ("pre", "check")
+    assert step.enabled is True
     assert step.params["expect_no_diff"] is True
     assert step.params["command"] == (
-        "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL PARAMETRE_ADI")
+        "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL icf/cors_enabled")
+
+
+def test_cors_enabled_kontrol_expects_value_1():
+    import re
+    step = _by_id()["cors_enabled_kontrol"]
+    assert step.type == "check" and step.phases == ("check",)
+    assert step.title == "CORS parametresi 1 mi (icf/cors_enabled)"
+    assert step.params["command"] == _by_id()["cors_parametre"].params["command"]
+    rx = step.params["expect_regex"]
+    assert re.search(rx, "1\n") and re.search(rx, "1   \n")
+    for out in ("0\n", "10\n", "", "icf/cors_enabled = 0\n"):
+        assert re.search(rx, out) is None, out
 
 
 def test_strustsso2_steps():
