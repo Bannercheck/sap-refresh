@@ -323,3 +323,43 @@ def test_ssh_runner_uses_only_tool_known_hosts(tmp_path, monkeypatch):
     assert opts["agent_path"] is None and opts["config"] == []
     plain = SSHRunner(SYSTEM, known_hosts=tmp_path / "yok")._options()
     assert "agent_path" not in plain and "config" not in plain and plain["known_hosts"] == ()
+
+
+def test_replace_accepts_unreadable_known_entry(conn, server):
+    from app.connect import UNREADABLE
+    conn.known_hosts.parent.mkdir(parents=True, exist_ok=True)
+    conn.known_hosts.write_text(f"10.0.0.5 bozuk\n[127.0.0.1]:{server.port} ssh-ed25519 bozuk!!\n")
+    assert conn.is_known(SYSTEM.host) and conn.known_fingerprint(SYSTEM.host) is None
+    conn.replace_fingerprint(SYSTEM.host, server.fingerprint, UNREADABLE)
+    assert conn.known_fingerprint(SYSTEM.host) == server.fingerprint
+    assert conn.known_hosts.read_text().startswith("10.0.0.5 bozuk\n")
+
+
+def test_concurrent_append_and_rewrite_lose_no_lines(conn, monkeypatch):
+    import threading
+    import time
+    conn.known_hosts.parent.mkdir(parents=True, exist_ok=True)
+    conn.known_hosts.write_text("")
+    real_lines = Connector._lines
+
+    def slow_lines(self):
+        lines = real_lines(self)
+        time.sleep(0.02)  # okuma ile yazma arasına başka yazım girsin
+        return lines
+    monkeypatch.setattr(Connector, "_lines", slow_lines)
+    hosts = [f"10.0.1.{i}" for i in range(20)]
+    entry = conn._entry("10.9.9.9")
+
+    def append(i, h):
+        time.sleep(0.005 * i)  # yeniden yazımlar okurken araya girsin
+        conn._append_line(f"{h} ssh-ed25519 AAAA{i}")
+    threads = [threading.Thread(target=conn._rewrite, args=("10.9.9.9", f"{entry} x {i}"))
+               for i in range(5)]
+    threads += [threading.Thread(target=append, args=(i, h)) for i, h in enumerate(hosts)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    first = {line.split()[0] for line in conn.known_hosts.read_text().splitlines()}
+    assert first == set(hosts) | {entry}
+    assert len(conn.known_hosts.read_text().splitlines()) == 21

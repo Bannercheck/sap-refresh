@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
-from app.connect import ConnectError, Connector, hana_input_errors
+from app.connect import UNREADABLE, ConnectError, Connector, hana_input_errors
 from app.engine.catalog import ID_RE, PHASES
 from app.engine.engine import LOCKED, Engine, EngineError
 from app.engine.inventory import System
@@ -803,7 +803,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                 "message": f"Parmak izi değişmedi: {fp}"})
         if c.is_known(system.host):
             return connect_page(request, system, {
-                "action": "fp", "ok": False, "changed": {"old": known or "okunamadı", "new": fp},
+                "action": "fp", "ok": False, "changed": {"old": known or UNREADABLE, "new": fp},
                 "message": "Sunucu anahtarı değişti: sunucunun verdiği parmak izi kayıtlı "
                            "olandan farklı. Sunucu yöneticisiyle doğrulamadan değiştirmeyin."})
         return connect_page(request, system, {"action": "fp", "ok": True, "fetched_fp": fp,

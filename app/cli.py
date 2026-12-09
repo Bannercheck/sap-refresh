@@ -160,7 +160,9 @@ def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> in
 
     app = create_app(paths, runner_factory=runner_factory,
                      secure_cookies=not args.insecure_cookies)
-    uvicorn.run(app, host=args.host, port=args.port, **ssl)
+    # proxy_headers=False: X-Forwarded-For/-Proto hiç dikkate alınmaz (istemci adresi /healthz
+    # loopback denetiminde kullanılır). Uygulama şemaya/mutlak URL'ye dayanmaz.
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False, **ssl)
     return 0
 
 

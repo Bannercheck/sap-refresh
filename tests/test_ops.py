@@ -284,3 +284,8 @@ def test_concurrent_open_applies_migration_once(tmp_path):
     assert other_done.wait(10)
     assert seen == ["first"]
     assert _user_version(path) == 1
+
+
+def test_serve_ignores_proxy_headers(dirs, fake_run, tls):
+    assert main([*dirs, "serve", "--host", "0.0.0.0", *tls]) == 0
+    assert fake_run[0]["proxy_headers"] is False

@@ -192,10 +192,10 @@ normalize_tree() {
 
 # --- yardımcılar (sarmalayıcı, güncelleyici, birim) ---
 HELPERS_SAVE=""
-save_helpers() {  # var olanların kopyası: geri dönüşte aynen geri yazılır
+save_helpers() {  # var olanların kopyası (sap-refresh.conf dahil): geri dönüşte aynen geri yazılır
   local f
   HELPERS_SAVE=$(mktemp -d "$REL_DIR/.yardimcilar.XXXXXX")
-  for f in "$WRAPPER" "$UPDATER" "$UNIT"; do
+  for f in "$WRAPPER" "$UPDATER" "$UNIT" "$CONF"; do
     if [[ -f $f ]]; then cp -p "$f" "$HELPERS_SAVE/$(basename "$f")"; fi
   done
 }
@@ -203,14 +203,14 @@ save_helpers() {  # var olanların kopyası: geri dönüşte aynen geri yazılı
 restore_helpers() {
   local f
   [[ -n $HELPERS_SAVE && -d $HELPERS_SAVE ]] || return 0
-  for f in "$WRAPPER" "$UPDATER" "$UNIT"; do
+  for f in "$WRAPPER" "$UPDATER" "$UNIT" "$CONF"; do
     if [[ -f $HELPERS_SAVE/$(basename "$f") ]]; then
       cp -p "$HELPERS_SAVE/$(basename "$f")" "$f.geri"
       mv -f "$f.geri" "$f"  # atomik; çalışan bu betik eski düğümü okumaya devam eder
     fi
   done
   if ((SYSTEMD)); then systemctl daemon-reload 9>&- || warn "systemctl daemon-reload başarısız"; fi
-  note "sarmalayıcı, güncelleyici ve birim eski haline döndü"
+  note "sarmalayıcı, güncelleyici, birim ve sap-refresh.conf eski haline döndü"
 }
 
 # write_helpers <sürüm dizini>: o sürümün install.sh'ı "yalnızca yardımcılar" kipinde.
@@ -338,9 +338,19 @@ trap 'on_signal INT' INT
 trap 'on_signal TERM' TERM
 trap 'on_signal HUP' HUP
 
-# stop_and_check <sürüm>: servis durur; süren çalıştırma varsa servis yeniden başlar ve çıkılır.
+BUSY_HINT="bitmesini bekleyin; yarıda kesilmiş (bayat) bir adım varsa arayüzde çalıştırmayı İlerle ile sürdürün"
+
+# stop_and_check: önce servis ÇALIŞIRKEN süren çalıştırma denetlenir (meşgulse servise hiç
+# dokunulmadan çıkılır; durdurmak çalışan adımı keserdi). Sonra servis durur ve yarış koruması
+# olarak bir kez daha denetlenir: o arada başlamışsa servis yeniden başlar ve çıkılır.
 stop_and_check() {
   local rc=0
+  "$WRAPPER" busy || rc=$?
+  case $rc in
+    0) ;;
+    1) die "devam eden çalıştırma var (yukarıda); servise dokunulmadı. $BUSY_HINT" ;;
+    *) die "süren çalıştırma denetimi başarısız (çıkış $rc); servise dokunulmadı" ;;
+  esac
   STAGE=stopped
   svc stop
   "$WRAPPER" busy || rc=$?
@@ -348,7 +358,7 @@ stop_and_check() {
     STAGE=idle  # hiçbir şey değişmedi: yalnızca servisi geri başlat
     svc start || warn "servis başlatılamadı"
     health "$OLD" || warn "servis sağlık denetiminden geçmedi; elle denetleyin"
-    if ((rc == 1)); then die "devam eden çalıştırma var (yukarıda); servis yeniden başlatıldı, bitmesini bekleyin"; fi
+    if ((rc == 1)); then die "durdurma sırasında çalıştırma başladı (yukarıda); servis yeniden başlatıldı. $BUSY_HINT"; fi
     die "süren çalıştırma denetimi başarısız (çıkış $rc); servis yeniden başlatıldı"
   fi
 }

@@ -161,14 +161,30 @@ def update_system(paths: Paths, sid: str, form: Mapping[str, object]) -> tuple[S
         if blocked:
             raise SystemFormError(blocked)
     if system.sid != old.sid:
-        moves = _key_moves(paths, old.sid, system.sid)
-        _write_new(paths, system)
-        (Path(paths.inventory) / f"{old.sid}.yaml").unlink()
-        for src, dst in moves:
-            os.rename(src, dst)
+        _rename(paths, old.sid, system)
     else:
         _replace(paths, system)
     return system, changed
+
+
+def _rename(paths: Paths, old_sid: str, system: System) -> None:
+    """Önce anahtarlar taşınır, sonra yeni YAML yazılır ve eskisi silinir; herhangi bir adım
+    başarısız olursa yapılanlar geri çevrilir (yarım durum kalmaz)."""
+    moved: list[tuple[Path, Path]] = []
+    written = False
+    try:
+        for src, dst in _key_moves(paths, old_sid, system.sid):
+            os.rename(src, dst)
+            moved.append((src, dst))
+        _write_new(paths, system)
+        written = True
+        (Path(paths.inventory) / f"{old_sid}.yaml").unlink()
+    except BaseException:
+        if written:
+            os.unlink(Path(paths.inventory) / f"{system.sid}.yaml")
+        for src, dst in reversed(moved):
+            os.rename(dst, src)
+        raise
 
 
 def _key_moves(paths: Paths, old: str, new: str) -> list[tuple[Path, Path]]:

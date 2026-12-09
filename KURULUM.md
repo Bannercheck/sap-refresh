@@ -79,8 +79,10 @@ sudo sap-refresh-update sap-refresh-<yeni>-linux-x86_64.tar.gz
 Özet yalnızca bütünlüğü doğrular; özeti ayrı bir kanaldan doğrulayın (bkz. Kurulum).
 
 Sıra: paket doğrulanır (özet, yapı, sürüm adı; kurulu, önceki ya da `releases/` altında var olan
-bir sürüm adı reddedilir) → servis durur → süren bir çalıştırma (çalışan adım) varsa servis
-yeniden başlatılır ve güncelleme yapılmaz → veritabanları
+bir sürüm adı reddedilir) → süren bir çalıştırma (çalışan adım) varsa servise hiç
+dokunulmadan çıkılır (yarıda kesilmiş, bayat bir adım varsa arayüzde çalıştırmayı İlerle ile
+sürdürün) → servis durur ve süren çalıştırma bir kez daha denetlenir (o arada başlamışsa servis
+yeniden başlatılır, güncelleme yapılmaz) → veritabanları
 `/var/lib/sap-refresh/backups/<zaman>-<eski sürüm>/` altına yedeklenir → yeni sürüm kurulur;
 sarmalayıcı (`sap-refresh`), `sap-refresh-update` ve systemd birimi yeni paketten yazılır
 (`daemon-reload`) → servis yeni sürümle başlar. `/healthz` 30 saniye içinde yeni sürümü
@@ -92,7 +94,12 @@ Yedek yalnızca `state.db` ve `web.db`'yi kapsar. Envanter (`inventory/`), SSH a
 (`data/keys/`) ve onaylı parmak izleri (`data/known_hosts`) sürümden bağımsız veri dizininde
 (`/var/lib/sap-refresh/`) durur, güncellemede değişmez ve yedeğe girmez; bunları ayrıca yedekleyin.
 
-`sap-refresh.conf` yalnızca sahibi root ise ve grup/diğerleri yazamıyorsa okunur.
+`sap-refresh.conf` yalnızca sahibi root ise ve grup/diğerleri yazamıyorsa okunur. Kod ve veri
+dizinleri aynı ya da iç içe olamaz.
+
+`/healthz` sürümü yalnızca aynı makineden (loopback) gelen isteklere gösterir; `X-Forwarded-For`
+dikkate alınmaz. Aynı makinede bir ters vekil (reverse proxy) kullanılırsa vekilin istekleri
+loopback'ten geldiği için `/healthz` sürümü dış isteklere de görünür.
 
 ## Geri dönüş
 

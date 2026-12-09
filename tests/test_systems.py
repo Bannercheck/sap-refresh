@@ -206,3 +206,28 @@ def test_no_temp_files_left(paths):
     add_system(paths, FORM)
     update_system(paths, "ABC", {**FORM, "client": "200"})
     assert sorted(os.listdir(paths.inventory)) == ["ABC.yaml", "XYZ.yaml"]
+
+
+@pytest.mark.parametrize("fail_at", ["write", "unlink"])
+def test_sid_rename_reverts_keys_on_failure(paths, monkeypatch, fail_at):
+    import app.systems as systems_mod
+    paths.keys.mkdir(parents=True)
+    (paths.keys / "XYZ_ed25519").write_text("ozel")
+    (paths.keys / "XYZ_ed25519.pub").write_text("acik")
+    form = form_from_system(load_system_for(paths, "XYZ"))
+    before = (paths.inventory / "XYZ.yaml").read_bytes()
+
+    def boom(*a, **k):
+        raise OSError("disk dolu")
+    if fail_at == "write":
+        monkeypatch.setattr(systems_mod, "_write_new", boom)
+    else:
+        monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: boom()
+                            if self.name == "XYZ.yaml" else os.unlink(self))
+    with pytest.raises(OSError):
+        update_system(paths, "XYZ", {**form, "sid": "XYA"})
+    monkeypatch.undo()
+    assert sorted(p.name for p in paths.keys.iterdir()) == ["XYZ_ed25519", "XYZ_ed25519.pub"]
+    assert sorted(p.name for p in paths.inventory.iterdir() if not p.name.startswith(".")) \
+        == ["XYZ.yaml"]
+    assert (paths.inventory / "XYZ.yaml").read_bytes() == before

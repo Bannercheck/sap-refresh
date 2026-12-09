@@ -125,7 +125,14 @@ rc=0; SAP_REFRESH_PREFIX=/opt "$WORK/x1/sap-refresh-$V1/install.sh" --root "$WOR
 rc=0; SAP_REFRESH_STATE_DIR='/var/lib/a b' "$WORK/x1/sap-refresh-$V1/install.sh" --root "$WORK/yabanci" \
   --no-systemd --no-user </dev/null >/dev/null 2>&1 || rc=$?
 ((rc != 0)) || fail "boşluklu yol kabul edildi"
-echo "yabancı dizin, /opt ve boşluklu yol reddedildi"
+rc=0; SAP_REFRESH_STATE_DIR=/opt/sap-refresh/veri "$WORK/x1/sap-refresh-$V1/install.sh" --root "$WORK/yabanci" \
+  --no-systemd --no-user </dev/null >/dev/null 2>"$WORK/icice.err" || rc=$?
+{ ((rc != 0)) && grep -q "iç içe" "$WORK/icice.err"; } || fail "iç içe kod/veri dizini kabul edildi"
+rc=0; SAP_REFRESH_STATE_DIR=/opt/sap-refresh "$R/opt/sap-refresh/current/uninstall.sh" --root "$R" \
+  --no-systemd --no-user --purge >/dev/null 2>"$WORK/icice2.err" || rc=$?
+{ ((rc != 0)) && grep -q "iç içe" "$WORK/icice2.err"; } || fail "uninstall iç içe dizini kabul etti"
+[[ -d $R/opt/sap-refresh/current/app ]] || fail "uninstall reddederken bir şey sildi"
+echo "yabancı dizin, /opt, boşluklu yol ve iç içe kod/veri dizini reddedildi"
 
 step "sarmalayıcı: env -i sap-refresh version"
 got=$(env -i "$SR" version)
@@ -146,21 +153,25 @@ code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PORT/login")
 echo "/login: $code"
 [[ $code == 200 ]] || fail "/login $code"
 
-step "meşgulken güncelleme reddi: servis yeniden ayağa kalkmalı"
+step "meşgulken güncelleme reddi: servis hiç durmamalı"
 PYI=$R/opt/sap-refresh/current/python/bin/python3
 DB=$R/var/lib/sap-refresh/data/state.db
 "$PYI" -I -c 'import sys; from app.engine.store import Store
 s = Store(sys.argv[1]); r = s.create_run("XYZ", [("a", "pre")]); s.set_step(r, "a", "pre", "running")' "$DB"
+pid_before=$(<"$PIDFILE")
 rc=0
 "$UPD" --root "$R" --no-systemd "$PKG2" >"$WORK/mesgul.out" 2>&1 || rc=$?
 sed 's/^/  /' "$WORK/mesgul.out"
 ((rc != 0)) || fail "meşgulken güncelleme kabul edildi"
-grep -q "devam eden çalıştırma var" "$WORK/mesgul.out" || fail "meşgul nedeni yazılmadı"
+{ grep -q "devam eden çalıştırma var" "$WORK/mesgul.out" && grep -q "İlerle ile sürdürün" "$WORK/mesgul.out"; } \
+  || fail "meşgul nedeni ya da ipucu yazılmadı"
+{ [[ $(<"$PIDFILE") == "$pid_before" ]] && kill -0 "$pid_before"; } || fail "meşgulken servis durduruldu"
 wait_version "$V1" || fail "meşgul reddinden sonra servis ayakta değil"
+
 [[ ! -e $R/opt/sap-refresh/releases/$V2 ]] || fail "meşgulken sürüm dizini açıldı"
 "$PYI" -I -c 'import sys; from app.engine.store import Store
 s = Store(sys.argv[1]); s.set_step(1, "a", "pre", "ok"); s.set_run_state(1, "DONE")' "$DB"
-echo "reddedildi; servis $V1 ile ayakta"
+echo "reddedildi; servis süreci değişmedi (pid $pid_before)"
 
 step "güncelleme: $V1 -> $V2"
 "$UPD" --root "$R" --no-systemd "$PKG2"
@@ -195,8 +206,23 @@ wait_version "$V2" || fail "SIGINT sonrası $V2 ayakta değil"
 [[ $(readlink "$R/opt/sap-refresh/current") == "releases/$V2" ]] || fail "current $V2 değil"
 [[ ! -e $R/opt/sap-refresh/releases/$VS ]] || fail "yarım kalan sürüm dizini kaldı"
 cmp -s "$UPD" "$R/opt/sap-refresh/releases/$V2/sap-refresh-update" || fail "güncelleyici eski haline dönmedi"
+# shellcheck disable=SC2016  # $ bilerek düz metin
+grep -qx ': "${SAP_REFRESH_SYSTEMD:=0}"' "$R/etc/sap-refresh/sap-refresh.conf" || fail "conf SYSTEMD değeri değişti"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı SIGINT sonrası kayboldu"
 echo "healthz: $(healthz)"
+
+step "meşgulken --rollback reddi: servis hiç durmamalı"
+RID=$("$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); r = s.create_run("XYZ", [("a", "pre")]); s.set_step(r, "a", "pre", "running"); print(r)' "$DB")
+pid_before=$(<"$PIDFILE")
+rc=0
+"$UPD" --root "$R" --no-systemd --rollback >"$WORK/mesgul2.out" 2>&1 || rc=$?
+sed 's/^/  /' "$WORK/mesgul2.out"
+{ ((rc != 0)) && grep -q "İlerle ile sürdürün" "$WORK/mesgul2.out"; } || fail "meşgulken --rollback kabul edildi"
+[[ $(<"$PIDFILE") == "$pid_before" ]] || fail "meşgulken --rollback servisi durdurdu"
+"$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); r = int(sys.argv[2]); s.set_step(r, "a", "pre", "ok"); s.set_run_state(r, "DONE")' "$DB" "$RID"
+echo "reddedildi; servis süreci değişmedi (pid $pid_before)"
 
 step "--rollback: $V2 -> $V1"
 "$UPD" --root "$R" --no-systemd --rollback

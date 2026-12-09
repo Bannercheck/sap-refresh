@@ -102,6 +102,9 @@ UNIT_DIR=${SAP_REFRESH_UNIT_DIR:-/etc/systemd/system}
 PORT=${SAP_REFRESH_PORT:-8443}
 if ! [[ $PORT =~ ^[0-9]+$ ]] || ((PORT < 1 || PORT > 65535)); then die "geçersiz port: $PORT"; fi
 for v in PREFIX STATE CONF_DIR; do valid_path "$v" "${!v}" silinebilir; done
+if [[ $PREFIX == "$STATE" || $STATE == "$PREFIX"/* || $PREFIX == "$STATE"/* ]]; then
+  die "kod (PREFIX=$PREFIX) ve veri (STATE=$STATE) dizinleri aynı ya da iç içe olamaz"
+fi
 for v in BIN_DIR UNIT_DIR; do valid_path "$v" "${!v}"; done
 [[ $SVC_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "geçersiz kullanıcı adı: $SVC_USER"
 
@@ -123,18 +126,30 @@ if ((MKUSER)); then OWNER_USER=$SVC_USER; fi
 # --- yapılandırma, sarmalayıcı, güncelleyici, birim ---
 # write_helpers <şablon dizini>: atomik (geçici dosya + mv); çalışan sap-refresh-update eski
 # düğümü okumaya devam eder.
+# svc_group: servis kullanıcısının birincil grubu (var olan kullanıcıda aynı adlı grup
+# olmayabilir); kullanıcı yoksa (yalnızca --root sınamasında) kullanıcı adı.
+svc_group() {
+  local g
+  [[ -n $OWNER_USER ]] || return 0
+  g=$(id -gn "$OWNER_USER" 2>/dev/null || true)
+  [[ -n $g ]] || g=$OWNER_USER
+  [[ $g =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]] || die "geçersiz grup adı: $g"
+  printf '%s\n' "$g"
+}
+
 render() {  # render <şablon> <hedef> <kip>
   local drop=()
   # --no-user: User=/Group= yazılmaz (boş User= ve var olmayan grup birimi bozardı).
   if [[ -z $OWNER_USER ]]; then drop=(-e '/^User=@SVC_USER@$/d' -e '/^Group=@SVC_GROUP@$/d'); fi
   sed "${drop[@]}" -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
-      -e "s#@SVC_USER@#$OWNER_USER#g" -e "s#@SVC_GROUP@#$SVC_USER#g" -e "s#@PORT@#$PORT#g" \
+      -e "s#@SVC_USER@#$OWNER_USER#g" -e "s#@SVC_GROUP@#$SVC_GROUP#g" -e "s#@PORT@#$PORT#g" \
       "$1" > "$2.tmp"
   chmod "$3" "$2.tmp"
   mv "$2.tmp" "$2"
 }
 write_helpers() {
   local src=$1
+  SVC_GROUP=$(svc_group)
   install -d -m 755 "$R_BIN" "$R_CONF"
   render "$src/sap-refresh" "$R_BIN/sap-refresh" 755
   install -m 755 "$src/sap-refresh-update" "$R_BIN/sap-refresh-update.tmp"
@@ -148,7 +163,7 @@ write_helpers() {
 : "\${SAP_REFRESH_BIN_DIR:=$BIN_DIR}"
 : "\${SAP_REFRESH_UNIT_DIR:=$UNIT_DIR}"
 : "\${SAP_REFRESH_PORT:=$PORT}"
-: "\${SAP_REFRESH_SYSTEMD:=$SYSTEMD}"
+: "\${SAP_REFRESH_SYSTEMD:=$CONF_SYSTEMD}"
 EOF2
   chmod 644 "$R_CONF/sap-refresh.conf.tmp"
   mv "$R_CONF/sap-refresh.conf.tmp" "$R_CONF/sap-refresh.conf"
@@ -166,6 +181,15 @@ EOF2
     note "systemd atlandı (--no-systemd); birim dosyası: $R_UNIT/sap-refresh.service"
   fi
 }
+
+# conf'a yazılacak SAP_REFRESH_SYSTEMD: --helpers-only kipinde var olan değer korunur
+# (güncelleyici --no-systemd ile çağrılsa bile kurulumun kipi ezilmez).
+CONF_SYSTEMD=$SYSTEMD
+if ((HELPERS_ONLY)) && [[ -f $R_CONF/sap-refresh.conf ]]; then
+  # shellcheck disable=SC2016  # $ bilerek düz metin
+  old=$(sed -n 's/^: "\${SAP_REFRESH_SYSTEMD:=\([01]\)}"$/\1/p' "$R_CONF/sap-refresh.conf" | head -n1)
+  CONF_SYSTEMD=${old:-$SYSTEMD}
+fi
 
 if ((HELPERS_ONLY)); then
   [[ -L $R_PREFIX/current && -d $R_PREFIX/releases ]] || die "kurulum bulunamadı: $R_PREFIX (önce install.sh)"

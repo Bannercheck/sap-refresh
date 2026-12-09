@@ -69,6 +69,9 @@ UNIT_DIR=${SAP_REFRESH_UNIT_DIR:-/etc/systemd/system}
 if [[ ${SAP_REFRESH_SYSTEMD:-1} == 0 ]]; then SYSTEMD=0; fi
 valid_path SAP_REFRESH_PREFIX "$PREFIX" silinebilir
 valid_path SAP_REFRESH_STATE_DIR "$STATE" silinebilir
+if [[ $PREFIX == "$STATE" || $STATE == "$PREFIX"/* || $PREFIX == "$STATE"/* ]]; then
+  die "kod (PREFIX=$PREFIX) ve veri (STATE=$STATE) dizinleri aynı ya da iç içe olamaz; hiçbir şey silinmedi"
+fi
 valid_path SAP_REFRESH_BIN_DIR "$BIN_DIR"
 valid_path SAP_REFRESH_UNIT_DIR "$UNIT_DIR"
 [[ $SVC_USER =~ ^([a-z_][a-z0-9_-]{0,31})?$ ]] || die "geçersiz kullanıcı adı: $SVC_USER"

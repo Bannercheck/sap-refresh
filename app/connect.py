@@ -9,10 +9,13 @@
 """
 
 import asyncio
+import fcntl
 import os
+import threading
 import re
 import shlex
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -27,6 +30,8 @@ TIMEOUT = 20
 DB_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 HOSTPORT_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9.-]{0,252}):([0-9]{1,5})$")
 SAPCONTROL_ALL_RUNNING = 3  # GetProcessList: 3 = tüm süreçler çalışıyor (sistem_ayakta adımı)
+UNREADABLE = "okunamadı"  # known_hosts'ta host satırı var ama anahtar ayrıştırılamadı
+_KNOWN_HOSTS_LOCK = threading.Lock()  # süreç içi; süreçler arası: dosyada fcntl.flock
 NOT_TRUSTED = ("{host} için sunucu parmak izi onaylanmadı: önce \"Parmak izini getir\", "
                "sonra \"Onayla\"")
 
@@ -201,41 +206,58 @@ class Connector:
             known = self.known_fingerprint(host)
             if known == fingerprint:
                 return
-            raise ConnectError(f"{host} başka bir parmak iziyle kayıtlı ({known or 'okunamadı'}); "
+            raise ConnectError(f"{host} başka bir parmak iziyle kayıtlı ({known or UNREADABLE}); "
                                "Sunucu anahtarı değişti: değiştir akışını kullanın")
+        self._append_line(self._line(host, key))
+
+    @contextmanager
+    def _locked(self):
+        """known_hosts yazımları tek tek: süreç içi kilit + yan dosyada fcntl.flock."""
         path = Path(self.known_hosts)
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            os.fchmod(fh.fileno(), 0o600)
-            fh.write(self._line(host, key) + "\n")
+        with _KNOWN_HOSTS_LOCK:
+            fd = os.open(str(path) + ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield path
+            finally:
+                os.close(fd)  # kilit de bırakılır
+
+    def _append_line(self, line: str) -> None:
+        with self._locked() as path:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                os.fchmod(fh.fileno(), 0o600)
+                fh.write(line + "\n")
 
     def _rewrite(self, host: str, new_line: str | None) -> None:
         """known_hosts'u host satırları çıkarılmış (ve varsa yeni satır eklenmiş) olarak atomik
-        yeniden yazar (geçici dosya + os.replace, 600)."""
-        path = Path(self.known_hosts)
-        entry = self._entry(host)
-        lines = [line for line in self._lines() if line.split()[:1] != [entry]]
-        if new_line:
-            lines.append(new_line)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".known_hosts.", dir=path.parent)
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write("".join(f"{line}\n" for line in lines))
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+        yeniden yazar (geçici dosya + os.replace, 600); okuma ve yazma aynı kilit altında."""
+        with self._locked() as path:
+            entry = self._entry(host)
+            lines = [line for line in self._lines() if line.split()[:1] != [entry]]
+            if new_line:
+                lines.append(new_line)
+            fd, tmp = tempfile.mkstemp(prefix=".known_hosts.", dir=path.parent)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write("".join(f"{line}\n" for line in lines))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
 
     def replace_fingerprint(self, host: str, fingerprint: str, old_fingerprint: str) -> None:
         """Sunucu anahtarı değişti: kayıtlı parmak izi `old_fingerprint` ise ve sunucunun şu
         anki anahtarı `fingerprint` ise eski satırı silip yenisini yazar (atomik)."""
-        if self.known_fingerprint(host) != old_fingerprint:
+        known = self.known_fingerprint(host)
+        if known is None and self.is_known(host):
+            known = UNREADABLE  # ayrıştırılamayan kayıt da değiştirilebilsin
+        if known != old_fingerprint:
             raise ConnectError("Kayıtlı parmak izi gösterilenden farklı; sayfayı yenileyip "
                                "yeniden deneyin")
         key = self._current_key(host, fingerprint)
