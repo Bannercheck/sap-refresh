@@ -45,6 +45,8 @@ def make_runner(state: dict) -> FakeRunner:
     def respond(command, stdin):
         if command == "echo $SAPSYSTEMNAME":
             return CommandResult(0, f"{SID}\n")
+        if command.startswith("sappfpar"):
+            return CommandResult(0, "1\n")
         if command.startswith("sapcontrol"):
             return CommandResult(3, "GREEN")
         if command.startswith("hdbsql"):
