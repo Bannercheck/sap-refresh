@@ -16,3 +16,10 @@ steps:
     params:
       command: "sappfpar pf=/usr/sap/{sid}/SYS/profile/DEFAULT.PFL icf/cors_enabled"
       expect_regex: '(?m)^1\s*$'
+
+  - id: batch_job_serbest
+    title: Batch job'ları yeniden aç
+    type: manual
+    phases: [check]
+    params:
+      instructions: Kontroller bittikten sonra hedef sistemde çalışması gereken job'ları yeniden açın (BTCTRNS2 raporu ya da rdisp/btctime değerini eski haline alın); kaynak sisteme özgü job'ları SM37'de silin.

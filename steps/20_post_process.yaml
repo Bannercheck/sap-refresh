@@ -1,6 +1,35 @@
 # Post process: restore sonrası geri yükleme ve elle yapılacak işler.
+# İlk dört adım sistem açılır açılmaz yapılır (job'lar ve mail dışarı çıkmasın).
 # secstore_temizlik, rfc_import'tan önce gelmelidir.
 steps:
+  - id: batch_job_durdur
+    title: Batch job'ları durdur
+    type: manual
+    phases: [post]
+    params:
+      instructions: Kaynak sistemden gelen job'lar çalışmasın. Sistemi rdisp/btctime = 0 ile açın ya da açılır açılmaz SE38'de BTCTRNS1 raporunu çalıştırın; SM37'de çalışan job kalmadığını kontrol edin.
+
+  - id: sap_star_login
+    title: SAP* ile login
+    type: manual
+    phases: [post]
+    params:
+      instructions: İlgili client'a SAP* kullanıcısı ile giriş yapın ve sonraki adımları bu oturumla sürdürün.
+
+  - id: scot_mail
+    title: SCOT canlı mail sunucusunu sil
+    type: manual
+    phases: [post]
+    params:
+      instructions: SCOT işlem kodunda kaynak (canlı) sisteme ait SMTP node'unu ve mail sunucusu adresini silin ya da devre dışı bırakın; SOST'ta bekleyen gönderileri silin. Bu adım bitmeden sistem dışarı mail atabilir.
+
+  - id: scc4
+    title: SCC4 client ayarları
+    type: manual
+    phases: [post]
+    params:
+      instructions: SCC4 işlem kodunda client'ın logical system adını, client rolünü ve değişiklik ayarlarını hedef sisteme göre düzeltin.
+
   - id: secstore_temizlik
     title: SECSTORE temizliği
     type: manual
@@ -15,6 +44,21 @@ steps:
     phases: [post]
     params:
       name: rfc
+
+  - id: bdls
+    title: BDLS logical system dönüşümü
+    type: manual
+    phases: [post]
+    params:
+      instructions: BDLS işlem kodunda kaynak sistemin logical system adlarını hedef sistemin adlarına dönüştürün (önce test çalıştırması, sonra gerçek çalıştırma). SCC4 adımından sonra yapılır.
+
+  - id: stms_yapilandirma
+    title: STMS yapılandırması
+    type: manual
+    phases: [post]
+    params:
+      instructions: STMS işlem kodunda transport domain'i, sistemin kendi kaydını ve transport yollarını Ön hazırlık kaydına göre yeniden kurun; TP bağlantı testini çalıştırın.
+      show: [stms]
 
   # Faz 0'da doğrulanacak: STRUSTSSO2 tablolarının R3trans ile geri yüklenmesi.
   - id: strustsso2_import

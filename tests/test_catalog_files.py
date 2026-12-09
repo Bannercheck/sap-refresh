@@ -12,6 +12,8 @@ PILOT_IDS = [
     "secstore_temizlik", "rfc_import", "saml2_import", "sda_baglanti",
     "uconcockpit_kontrol", "papm_kontrol", "komsu_rfc_testleri",
     "cors_parametre", "cors_enabled_kontrol",
+    "batch_job_durdur", "sap_star_login", "scot_mail", "scc4", "bdls", "stms_yapilandirma",
+    "batch_job_serbest",
 ]
 NEW_DISABLED_IDS = ["strustsso2_tablolari", "strustsso2_export",
                     "strustsso2_import"]
@@ -113,6 +115,13 @@ def test_dbcon_masks_password():
 def test_secstore_cleanup_precedes_rfc_import_in_post():
     post = [s.id for s in load_catalog(ROOT / "steps") if "post" in s.phases]
     assert post.index("secstore_temizlik") < post.index("rfc_import")
+
+
+def test_first_post_manual_steps_come_before_imports():
+    post = [s.id for s in load_catalog(ROOT / "steps") if "post" in s.phases]
+    for early in ("batch_job_durdur", "sap_star_login", "scot_mail", "scc4"):
+        assert post.index(early) < post.index("rfc_import")
+    assert post.index("scc4") < post.index("bdls")
 
 
 def test_manual_steps_have_instructions():
