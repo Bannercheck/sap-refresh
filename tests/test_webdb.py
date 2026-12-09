@@ -55,6 +55,14 @@ def test_db_file_mode_600(tmp_path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
+def test_existing_db_file_mode_tightened(tmp_path):
+    path = tmp_path / "web.db"
+    path.touch(mode=0o644)
+    path.chmod(0o644)
+    WebDb(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_get_session_without_touch(db):
     db.add_user("ayse", "h")
     token, csrf = db.create_session("ayse", T0)

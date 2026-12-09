@@ -71,7 +71,11 @@ class WebDb:
     def __init__(self, path: Path):
         self.path = Path(path)
         # Oturum özetleri ve parola özetleri: dosya yalnızca sahibine açık (600).
-        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # var olan dosya da daraltılır
+        finally:
+            os.close(fd)
         with self._tx() as c:
             c.executescript(_SCHEMA)
 
