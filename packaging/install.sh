@@ -1,7 +1,7 @@
 #!/bin/bash
 # sap-refresh kurulumu (RHEL 8, root). Paketi açtığınız dizinden çalıştırın:
 #
-#   ./install.sh [--root <dizin>] [--no-systemd] [--no-user]
+#   ./install.sh [--root <dizin>] [--no-systemd] [--no-user] [--helpers-only]
 #
 # Yeniden çalıştırılabilir: veri dizinine ve var olan sertifikaya dokunmaz. Kurulu başka bir
 # sürüm varsa kodu değiştirmez (güncelleme için sap-refresh-update).
@@ -17,7 +17,11 @@
 #
 # --root <dizin>: tüm yollar bu dizinin altına kurulur (sınama için; root gerekmez).
 # --no-systemd: birim dosyası yazılır ama systemctl çağrılmaz. --no-user: kullanıcı açılmaz,
-# sahiplik değiştirilmez ve sarmalayıcı kullanıcı değiştirmez.
+# sahiplik değiştirilmez, sarmalayıcı kullanıcı değiştirmez ve servis root çalışır (uyarı).
+# --helpers-only: yalnızca sarmalayıcı, güncelleyici, yapılandırma ve birim bu paketten yazılır
+# (+ daemon-reload); sap-refresh-update kullanır. Kurulum yapılmış olmalı.
+# Kod ve veri dizinlerine işaret dosyası yazılır (.sap-refresh-install, .sap-refresh-state);
+# boş olmayan ve işaretsiz bir dizine kurulmaz.
 set -euo pipefail
 umask 022
 
@@ -33,17 +37,51 @@ machine_name() {
 }
 
 note() { echo "==> $*"; }
+warn() { echo "Uyarı: $*" >&2; }
+
+# valid_path <ad> <değer> [silinebilir]: mutlak, düz ve özel karaktersiz yol; silinebilir
+# yollarda sistem dizinleri ve tek bileşenli yollar da reddedilir.
+valid_path() {
+  local name=$1 v=$2
+  [[ $v == /* ]] || die "$name mutlak yol olmalı: $v"
+  [[ $v != *[\$\`\'\"\\\#\&[:space:]]* ]] \
+    || die "$name içinde \$, ters tırnak, tırnak, boşluk ya da yeni satır olamaz: $v"
+  [[ $v == / || ( $v != *//* && $v != */ && /$v/ != */./* && /$v/ != */../* ) ]] \
+    || die "$name düz bir yol olmalı (., .., // ya da sonda / olmaz): $v"
+  if [[ ${3:-} == silinebilir ]]; then
+    case $v in /|/usr|/var|/opt|/etc|/home|/root) die "$name sistem dizini olamaz: $v" ;; esac
+    [[ ${v#/} == */* ]] || die "$name tek bileşenli olamaz: $v"
+  fi
+}
+
+# claim_dir <dizin> <işaret adı> <eski kurulum alt yolu...>: dizin bizim mi? İşaret varsa evet;
+# yoksa, boşsa ya da eski (işaretsiz) bir sap-refresh kurulumunun yapısını taşıyorsa işaret
+# yazılır; aksi halde kurulmaz.
+claim_dir() {
+  local dir=$1 marker=$2 p legacy=1
+  shift 2
+  if [[ -f $dir/$marker && ! -L $dir/$marker ]]; then return 0; fi
+  if [[ -e $dir && -n $(ls -A "$dir" 2>/dev/null) ]]; then
+    for p in "$@"; do [[ -e $dir/$p || -L $dir/$p ]] || legacy=0; done
+    ((legacy)) || die "$dir boş değil ve sap-refresh kurulumu değil ($marker yok); başka bir dizin seçin"
+  fi
+  mkdir -p "$dir"
+  echo "sap-refresh kurulumu; uninstall.sh bu dosyayı arar" > "$dir/$marker"
+  chmod 644 "$dir/$marker"
+}
 
 ROOT=""
 SYSTEMD=1
 MKUSER=1
+HELPERS_ONLY=0
 while (($#)); do
   case $1 in
     --root) [[ $# -ge 2 ]] || die "--root bir dizin ister"; ROOT=$2; shift 2 ;;
     --root=*) ROOT=${1#--root=}; shift ;;
     --no-systemd) SYSTEMD=0; shift ;;
     --no-user) MKUSER=0; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --helpers-only) HELPERS_ONLY=1; shift ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) die "bilinmeyen seçenek: $1" ;;
   esac
 done
@@ -63,17 +101,16 @@ CONF_DIR=${SAP_REFRESH_CONF_DIR:-/etc/sap-refresh}
 UNIT_DIR=${SAP_REFRESH_UNIT_DIR:-/etc/systemd/system}
 PORT=${SAP_REFRESH_PORT:-8443}
 if ! [[ $PORT =~ ^[0-9]+$ ]] || ((PORT < 1 || PORT > 65535)); then die "geçersiz port: $PORT"; fi
-for v in PREFIX STATE BIN_DIR CONF_DIR UNIT_DIR; do
-  [[ ${!v} == /* ]] || die "$v mutlak yol olmalı: ${!v}"
-  [[ ${!v} != *[\'\"\ \#\&\\]* ]] || die "$v özel karakter içeremez: ${!v}"
-done
+for v in PREFIX STATE CONF_DIR; do valid_path "$v" "${!v}" silinebilir; done
+for v in BIN_DIR UNIT_DIR; do valid_path "$v" "${!v}"; done
 [[ $SVC_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "geçersiz kullanıcı adı: $SVC_USER"
 
 SRC=$(cd "$(dirname "$0")" && pwd)
 [[ -f $SRC/VERSION && -x $SRC/python/bin/python3 && -d $SRC/app ]] \
   || die "paket dizini eksik: $SRC (VERSION, python/, app/ olmalı)"
-VERSION=$(<"$SRC/VERSION")
-[[ $VERSION =~ ^[0-9A-Za-z.+_-]+$ ]] || die "geçersiz VERSION: $VERSION"
+VERSION=$(head -c 128 "$SRC/VERSION" | head -n1)
+[[ $VERSION =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ && $VERSION != . && $VERSION != .. ]] \
+  || die "geçersiz VERSION (harf ya da rakamla başlar; harf, rakam, . + _ -)"
 
 R_PREFIX=$ROOT$PREFIX
 R_STATE=$ROOT$STATE
@@ -82,6 +119,62 @@ R_CONF=$ROOT$CONF_DIR
 R_UNIT=$ROOT$UNIT_DIR
 OWNER_USER=""
 if ((MKUSER)); then OWNER_USER=$SVC_USER; fi
+
+# --- yapılandırma, sarmalayıcı, güncelleyici, birim ---
+# write_helpers <şablon dizini>: atomik (geçici dosya + mv); çalışan sap-refresh-update eski
+# düğümü okumaya devam eder.
+render() {  # render <şablon> <hedef> <kip>
+  local drop=()
+  # --no-user: User=/Group= yazılmaz (boş User= ve var olmayan grup birimi bozardı).
+  if [[ -z $OWNER_USER ]]; then drop=(-e '/^User=@SVC_USER@$/d' -e '/^Group=@SVC_GROUP@$/d'); fi
+  sed "${drop[@]}" -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
+      -e "s#@SVC_USER@#$OWNER_USER#g" -e "s#@SVC_GROUP@#$SVC_USER#g" -e "s#@PORT@#$PORT#g" \
+      "$1" > "$2.tmp"
+  chmod "$3" "$2.tmp"
+  mv "$2.tmp" "$2"
+}
+write_helpers() {
+  local src=$1
+  install -d -m 755 "$R_BIN" "$R_CONF"
+  render "$src/sap-refresh" "$R_BIN/sap-refresh" 755
+  install -m 755 "$src/sap-refresh-update" "$R_BIN/sap-refresh-update.tmp"
+  mv "$R_BIN/sap-refresh-update.tmp" "$R_BIN/sap-refresh-update"
+  cat > "$R_CONF/sap-refresh.conf.tmp" <<EOF2
+# install.sh tarafından yazıldı; sap-refresh-update ve uninstall.sh okur (sahibi root, 644).
+# Ortam değişkeni bu değerleri ezer.
+: "\${SAP_REFRESH_PREFIX:=$PREFIX}"
+: "\${SAP_REFRESH_STATE_DIR:=$STATE}"
+: "\${SAP_REFRESH_USER:=$OWNER_USER}"
+: "\${SAP_REFRESH_BIN_DIR:=$BIN_DIR}"
+: "\${SAP_REFRESH_UNIT_DIR:=$UNIT_DIR}"
+: "\${SAP_REFRESH_PORT:=$PORT}"
+: "\${SAP_REFRESH_SYSTEMD:=$SYSTEMD}"
+EOF2
+  chmod 644 "$R_CONF/sap-refresh.conf.tmp"
+  mv "$R_CONF/sap-refresh.conf.tmp" "$R_CONF/sap-refresh.conf"
+  note "sarmalayıcı: $R_BIN/sap-refresh, güncelleyici: $R_BIN/sap-refresh-update"
+
+  install -d -m 755 "$R_UNIT"
+  render "$src/sap-refresh.service" "$R_UNIT/sap-refresh.service" 644
+  if [[ -z $OWNER_USER ]]; then
+    warn "--no-user: servis birimi root olarak çalışacak (User=/Group= yok); üretimde servis kullanıcısıyla kurun"
+  fi
+  if ((SYSTEMD)); then
+    systemctl daemon-reload
+    note "birim yazıldı ve yeniden yüklendi: $R_UNIT/sap-refresh.service"
+  else
+    note "systemd atlandı (--no-systemd); birim dosyası: $R_UNIT/sap-refresh.service"
+  fi
+}
+
+if ((HELPERS_ONLY)); then
+  [[ -L $R_PREFIX/current && -d $R_PREFIX/releases ]] || die "kurulum bulunamadı: $R_PREFIX (önce install.sh)"
+  claim_dir "$R_PREFIX" .sap-refresh-install releases current
+  claim_dir "$R_STATE" .sap-refresh-state data tls
+  note "yalnızca yardımcılar yazılıyor ($VERSION)"
+  write_helpers "$SRC"
+  exit 0
+fi
 
 note "sap-refresh $VERSION kuruluyor${ROOT:+ (kök: $ROOT)}"
 
@@ -100,6 +193,8 @@ fi
 own() { if ((MKUSER)); then chown "$SVC_USER:" "$@"; fi; }
 
 # --- kod ---
+claim_dir "$R_PREFIX" .sap-refresh-install releases current
+claim_dir "$R_STATE" .sap-refresh-state data tls
 mkdir -p "$R_PREFIX/releases"
 REL="$R_PREFIX/releases/$VERSION"
 current=""
@@ -179,38 +274,10 @@ EOF
   note "kendinden imzalı sertifika üretildi (CN=$host, 825 gün): $CERT"
 fi
 
-# --- yapılandırma, sarmalayıcı, güncelleyici, birim ---
-render() {  # render <şablon> <hedef> <kip>
-  sed -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
-      -e "s#@SVC_USER@#$OWNER_USER#g" -e "s#@SVC_GROUP@#$SVC_USER#g" -e "s#@PORT@#$PORT#g" \
-      "$1" > "$2.tmp"
-  chmod "$3" "$2.tmp"
-  mv "$2.tmp" "$2"
-}
-install -d -m 755 "$R_BIN" "$R_CONF"
-render "$APP/sap-refresh" "$R_BIN/sap-refresh" 755
-install -m 755 "$APP/sap-refresh-update" "$R_BIN/sap-refresh-update.tmp"
-mv "$R_BIN/sap-refresh-update.tmp" "$R_BIN/sap-refresh-update"
-cat > "$R_CONF/sap-refresh.conf.tmp" <<EOF
-# install.sh tarafından yazıldı; sap-refresh-update okur. Ortam değişkeni bu değerleri ezer.
-: "\${SAP_REFRESH_PREFIX:=$PREFIX}"
-: "\${SAP_REFRESH_STATE_DIR:=$STATE}"
-: "\${SAP_REFRESH_USER:=$OWNER_USER}"
-: "\${SAP_REFRESH_BIN_DIR:=$BIN_DIR}"
-: "\${SAP_REFRESH_PORT:=$PORT}"
-: "\${SAP_REFRESH_SYSTEMD:=$SYSTEMD}"
-EOF
-mv "$R_CONF/sap-refresh.conf.tmp" "$R_CONF/sap-refresh.conf"
-note "sarmalayıcı: $R_BIN/sap-refresh, güncelleyici: $R_BIN/sap-refresh-update"
-
-install -d -m 755 "$R_UNIT"
-render "$APP/sap-refresh.service" "$R_UNIT/sap-refresh.service" 644
+write_helpers "$APP"
 if ((SYSTEMD)); then
-  systemctl daemon-reload
   systemctl enable --now sap-refresh.service
   note "servis etkin: systemctl status sap-refresh"
-else
-  note "systemd atlandı (--no-systemd); birim dosyası: $R_UNIT/sap-refresh.service"
 fi
 
 # --- ilk kullanıcı ---

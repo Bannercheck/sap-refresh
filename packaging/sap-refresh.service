@@ -1,4 +1,5 @@
 # install.sh @...@ yer tutucularını doldurarak kurar. systemd 239 (RHEL 8) ile uyumlu.
+# --no-user kurulumunda User=/Group= satırları yazılmaz (servis root çalışır; install.sh uyarır).
 [Unit]
 Description=SAP refresh web arayüzü
 After=network-online.target
@@ -18,6 +19,10 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
 ReadWritePaths=@STATE_DIR@
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

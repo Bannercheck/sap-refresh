@@ -1,7 +1,9 @@
 #!/bin/bash
 # Paketin uçtan uca sınaması (root gerekmez, systemd'siz): derle -> geçici köke kur ->
-# kullanıcı ekle -> TLS ile sun -> güncelle -> bozuk paketle güncelle (otomatik geri dönüş)
-# -> --rollback. Parola rastgele üretilir ve hiçbir yere yazdırılmaz.
+# kullanıcı ekle -> TLS ile sun -> meşgulken güncelleme reddi -> güncelle -> bozuk paketle
+# güncelle (otomatik geri dönüş) -> güncelleme sırasında SIGINT (geri dönüş) -> --rollback ->
+# aynı sürümle güncelleme reddi -> yapılandırma/yol denetimleri -> kaldırma. Parola rastgele
+# üretilir ve hiçbir yere yazdırılmaz.
 #
 #   scripts/package_e2e.sh            # geçici dizin: $TMPDIR altında, sonda silinir
 #
@@ -78,6 +80,21 @@ PKGB=$B/sap-refresh-$VB-linux-x86_64.tar.gz
 tar -C "$B" -czf "$PKGB" "sap-refresh-$VB"
 ( cd "$B" && sha256sum "$(basename "$PKGB")" > "$(basename "$PKGB").sha256" )
 
+# repack <kaynak paket> <kaynak sürüm> <yeni VERSION> <dizin>: aynı içerik, başka sürüm adı
+repack() {
+  local d=$4 name="sap-refresh-$3"
+  mkdir -p "$d"
+  tar -xzf "$1" -C "$d"
+  mv "$d/sap-refresh-$2" "$d/$name"
+  echo "$3" > "$d/$name/VERSION"
+  tar -C "$d" -czf "$d/$name-linux-x86_64.tar.gz" "$name"
+  ( cd "$d" && sha256sum "$name-linux-x86_64.tar.gz" > "$name-linux-x86_64.tar.gz.sha256" )
+  echo "$d/$name-linux-x86_64.tar.gz"
+}
+VS="$V2.sinyal"
+PKGS=$(repack "$PKG2" "$V2" "$VS" "$WORK/sinyal")
+PKGD=$(repack "$PKG2" "$V2" ".gizli" "$WORK/nokta")
+
 step "kurulum: install.sh --root --no-systemd --no-user"
 mkdir -p "$WORK/x1"
 tar -xzf "$PKG1" -C "$WORK/x1"
@@ -88,6 +105,27 @@ cert_sum=$(sha256sum "$TLS/cert.pem")
 echo "yeniden kurulum: sertifika değişmedi"
 [[ $(stat -c %a "$TLS/key.pem") == 600 ]] || fail "anahtar izni 600 değil"
 openssl x509 -in "$TLS/cert.pem" -noout -subject -ext subjectAltName 2>/dev/null | sed 's/^/  /' || true
+
+step "kurulum işaretleri ve birim"
+[[ -f $R/opt/sap-refresh/.sap-refresh-install && -f $R/var/lib/sap-refresh/.sap-refresh-state ]] \
+  || fail "işaret dosyaları yok"
+[[ $(stat -c %a "$R/var/lib/sap-refresh") == 700 ]] || fail "veri dizini 700 değil"
+UNITF=$R/etc/systemd/system/sap-refresh.service
+{ grep -q '^PrivateDevices=yes$' "$UNITF" && grep -q '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$UNITF"; } \
+  || fail "birimde sıkılaştırma yok"
+! grep -qE '^(User|Group)=' "$UNITF" || fail "--no-user birimine User=/Group= yazıldı"
+echo "işaretler var; birim sıkılaştırılmış, --no-user: User=/Group= yok"
+mkdir -p "$WORK/yabanci/opt/baska" && echo x > "$WORK/yabanci/opt/baska/dosya"
+rc=0; SAP_REFRESH_PREFIX=/opt/baska "$WORK/x1/sap-refresh-$V1/install.sh" --root "$WORK/yabanci" \
+  --no-systemd --no-user </dev/null >/dev/null 2>"$WORK/yabanci.err" || rc=$?
+{ ((rc != 0)) && grep -q "sap-refresh kurulumu değil" "$WORK/yabanci.err"; } || fail "işaretsiz dolu dizine kuruldu"
+rc=0; SAP_REFRESH_PREFIX=/opt "$WORK/x1/sap-refresh-$V1/install.sh" --root "$WORK/yabanci" \
+  --no-systemd --no-user </dev/null >/dev/null 2>&1 || rc=$?
+((rc != 0)) || fail "/opt kabul edildi"
+rc=0; SAP_REFRESH_STATE_DIR='/var/lib/a b' "$WORK/x1/sap-refresh-$V1/install.sh" --root "$WORK/yabanci" \
+  --no-systemd --no-user </dev/null >/dev/null 2>&1 || rc=$?
+((rc != 0)) || fail "boşluklu yol kabul edildi"
+echo "yabancı dizin, /opt ve boşluklu yol reddedildi"
 
 step "sarmalayıcı: env -i sap-refresh version"
 got=$(env -i "$SR" version)
@@ -108,6 +146,22 @@ code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PORT/login")
 echo "/login: $code"
 [[ $code == 200 ]] || fail "/login $code"
 
+step "meşgulken güncelleme reddi: servis yeniden ayağa kalkmalı"
+PYI=$R/opt/sap-refresh/current/python/bin/python3
+DB=$R/var/lib/sap-refresh/data/state.db
+"$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); r = s.create_run("XYZ", [("a", "pre")]); s.set_step(r, "a", "pre", "running")' "$DB"
+rc=0
+"$UPD" --root "$R" --no-systemd "$PKG2" >"$WORK/mesgul.out" 2>&1 || rc=$?
+sed 's/^/  /' "$WORK/mesgul.out"
+((rc != 0)) || fail "meşgulken güncelleme kabul edildi"
+grep -q "devam eden çalıştırma var" "$WORK/mesgul.out" || fail "meşgul nedeni yazılmadı"
+wait_version "$V1" || fail "meşgul reddinden sonra servis ayakta değil"
+[[ ! -e $R/opt/sap-refresh/releases/$V2 ]] || fail "meşgulken sürüm dizini açıldı"
+"$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); s.set_step(1, "a", "pre", "ok"); s.set_run_state(1, "DONE")' "$DB"
+echo "reddedildi; servis $V1 ile ayakta"
+
 step "güncelleme: $V1 -> $V2"
 "$UPD" --root "$R" --no-systemd "$PKG2"
 echo "healthz: $(healthz)"
@@ -127,14 +181,65 @@ echo "healthz: $(healthz)"
 [[ ! -e $R/opt/sap-refresh/releases/$VB ]] || fail "bozuk sürüm dizini kaldı"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı geri dönüşte kayboldu"
 
+step "güncelleme sırasında SIGINT: $V2 -> $VS (geri dönüş beklenir)"
+rc=0
+# Yeni sürüm başlatıldıktan hemen sonra güncelleyiciye SIGINT (kanca bash -c ile çalışır).
+SAP_REFRESH_START_CMD="$SAP_REFRESH_START_CMD; kill -INT \$PPID" \
+  "$UPD" --root "$R" --no-systemd "$PKGS" >"$WORK/sinyal.out" 2>&1 || rc=$?
+sed 's/^/  /' "$WORK/sinyal.out"
+echo "çıkış kodu: $rc"
+((rc == 130)) || fail "SIGINT sonrası çıkış kodu $rc (beklenen 130)"
+{ grep -q "Kesildi (INT)" "$WORK/sinyal.out" && grep -q "sürümüne ve yedeğe dönülüyor" "$WORK/sinyal.out"; } \
+  || fail "SIGINT sonrası geri dönüş çalışmadı"
+wait_version "$V2" || fail "SIGINT sonrası $V2 ayakta değil"
+[[ $(readlink "$R/opt/sap-refresh/current") == "releases/$V2" ]] || fail "current $V2 değil"
+[[ ! -e $R/opt/sap-refresh/releases/$VS ]] || fail "yarım kalan sürüm dizini kaldı"
+cmp -s "$UPD" "$R/opt/sap-refresh/releases/$V2/sap-refresh-update" || fail "güncelleyici eski haline dönmedi"
+env -i "$SR" user list | grep -qx e2e || fail "kullanıcı SIGINT sonrası kayboldu"
+echo "healthz: $(healthz)"
+
 step "--rollback: $V2 -> $V1"
 "$UPD" --root "$R" --no-systemd --rollback
 wait_version "$V1" || fail "rollback sonrası $V1 değil"
 echo "healthz: $(healthz)"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı rollback'te kayboldu"
 
+step "aynı sürümle güncelleme reddi"
+for p in "$PKG1" "$PKG2"; do
+  rc=0
+  "$UPD" --root "$R" --no-systemd "$p" >"$WORK/ayni.out" 2>&1 || rc=$?
+  sed 's/^/  /' "$WORK/ayni.out"
+  ((rc != 0)) || fail "aynı sürüm kabul edildi: $p"
+done
+[[ -d $R/opt/sap-refresh/releases/$V2/app ]] || fail "önceki sürüm ($V2) silindi"
+wait_version "$V1" || fail "red sonrası $V1 ayakta değil"
+rc=0
+"$UPD" --root "$R" --no-systemd "$PKGD" >"$WORK/nokta.out" 2>&1 || rc=$?
+{ ((rc != 0)) && grep -q "VERSION geçersiz" "$WORK/nokta.out"; } || fail "noktayla başlayan sürüm kabul edildi"
+echo "kurulu ve önceki sürümle güncelleme reddedildi; '.gizli' sürüm adı reddedildi"
+
+step "yapılandırma dosyası denetimi"
+CONF=$R/etc/sap-refresh/sap-refresh.conf
+chmod 666 "$CONF"
+rc=0; "$UPD" --root "$R" --no-systemd --status >/dev/null 2>"$WORK/conf.err" || rc=$?
+chmod 644 "$CONF"
+{ ((rc != 0)) && grep -q "yazılabilir" "$WORK/conf.err"; } || fail "grup/diğer yazılabilir conf okundu"
+echo "grup/diğer yazılabilir sap-refresh.conf reddedildi"
+
 step "--status"
 "$UPD" --root "$R" --no-systemd --status
+
+step "kaldırma"
+stop_server
+rc=0; SAP_REFRESH_PREFIX=/opt/baska "$R/opt/sap-refresh/current/uninstall.sh" --root "$WORK/yabanci" \
+  --no-systemd --no-user >/dev/null 2>"$WORK/kaldir.err" || rc=$?
+((rc != 0)) && [[ -f $WORK/yabanci/opt/baska/dosya ]] || fail "işaretsiz dizin silindi"
+cp "$R/opt/sap-refresh/current/uninstall.sh" "$WORK/uninstall.sh"
+"$WORK/uninstall.sh" --root "$R" --no-systemd --no-user
+[[ ! -e $R/opt/sap-refresh && -d $R/var/lib/sap-refresh/data ]] || fail "kaldırma kodu silmedi ya da veriyi sildi"
+"$WORK/uninstall.sh" --root "$R" --no-systemd --no-user --purge
+[[ ! -e $R/var/lib/sap-refresh ]] || fail "--purge veri dizinini silmedi"
+echo "işaretsiz dizin silinmedi; kod, sonra veri kaldırıldı"
 
 echo
 echo "UÇTAN UCA: TAMAM"

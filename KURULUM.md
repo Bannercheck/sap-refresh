@@ -12,6 +12,10 @@ cd sap-refresh-<sürüm>
 sudo ./install.sh
 ```
 
+`sha256sum -c` yalnızca **bütünlük** sağlar (indirme ya da kopyalama sırasında bozulmadı): özet
+dosyası paketle aynı yerden geliyorsa, paketi değiştiren biri özeti de değiştirebilir. Özeti
+paketten **ayrı bir kanaldan** (ör. sürüm notu, yetkili kişiden doğrudan) alıp karşılaştırın.
+
 Kurulanlar:
 
 | Yol | İçerik |
@@ -25,7 +29,12 @@ Kurulanlar:
 
 Yollar ve port ortam değişkenleriyle değişir: `SAP_REFRESH_PREFIX`, `SAP_REFRESH_STATE_DIR`,
 `SAP_REFRESH_USER`, `SAP_REFRESH_BIN_DIR`, `SAP_REFRESH_PORT` (ör. `sudo SAP_REFRESH_PORT=9443 ./install.sh`).
-`install.sh` yeniden çalıştırılabilir; veri dizinine ve var olan sertifikaya dokunmaz.
+`install.sh` yeniden çalıştırılabilir; veri dizinine ve var olan sertifikaya dokunmaz. Yollarda
+`$`, ters tırnak, tırnak, boşluk ve yeni satır olamaz; kod ve veri dizini için `/`, `/usr`,
+`/var`, `/opt`, `/etc`, `/home`, `/root` ve tek bileşenli yollar kabul edilmez. Kurulum kod ve veri
+dizinine işaret dosyası yazar (`.sap-refresh-install`, `.sap-refresh-state`); boş olmayan,
+işaretsiz bir dizine kurmaz, `uninstall.sh` da işaretsiz dizini silmez.
+`--no-user` ile kurulumda servis root olarak çalışır (kurulum uyarır); üretimde kullanmayın.
 
 Envanter: `/var/lib/sap-refresh/inventory/ORNEK.yaml` dosyasını `<SID>.yaml` olarak kopyalayıp
 doldurun (`sudo -u saprefresh cp ...`). Komutlar: `sudo sap-refresh plan --sid C4Q` vb.
@@ -67,10 +76,23 @@ sudo sap-refresh-update sap-refresh-<yeni>-linux-x86_64.tar.gz
 ```
 
 `.sha256` dosyası paketin yanında olmalı (ya da `--sha256 <özet>`; doğrulamasız: `--force`).
-Süren bir çalıştırma (çalışan adım) varsa güncelleme reddedilir. Veritabanları
-`/var/lib/sap-refresh/backups/<zaman>-<eski sürüm>/` altına yedeklenir, servis yeni sürümle
-başlar ve `/healthz` 30 saniye içinde yeni sürümü göstermezse eski sürüm ve yedek otomatik geri
-gelir. Son 3 sürüm ve son 5 yedek saklanır. Durum: `sudo sap-refresh-update --status`.
+Özet yalnızca bütünlüğü doğrular; özeti ayrı bir kanaldan doğrulayın (bkz. Kurulum).
+
+Sıra: paket doğrulanır (özet, yapı, sürüm adı; kurulu, önceki ya da `releases/` altında var olan
+bir sürüm adı reddedilir) → servis durur → süren bir çalıştırma (çalışan adım) varsa servis
+yeniden başlatılır ve güncelleme yapılmaz → veritabanları
+`/var/lib/sap-refresh/backups/<zaman>-<eski sürüm>/` altına yedeklenir → yeni sürüm kurulur;
+sarmalayıcı (`sap-refresh`), `sap-refresh-update` ve systemd birimi yeni paketten yazılır
+(`daemon-reload`) → servis yeni sürümle başlar. `/healthz` 30 saniye içinde yeni sürümü
+göstermezse, ya da güncelleme bu aşamada hata verir veya kesilirse (Ctrl-C, INT/TERM/HUP), eski
+sürüm, eski sarmalayıcı/güncelleyici/birim ve yedek otomatik geri gelir ve servis başlatılır.
+Son 3 sürüm ve son 5 yedek saklanır. Durum: `sudo sap-refresh-update --status`.
+
+Yedek yalnızca `state.db` ve `web.db`'yi kapsar. Envanter (`inventory/`), SSH anahtarları
+(`data/keys/`) ve onaylı parmak izleri (`data/known_hosts`) sürümden bağımsız veri dizininde
+(`/var/lib/sap-refresh/`) durur, güncellemede değişmez ve yedeğe girmez; bunları ayrıca yedekleyin.
+
+`sap-refresh.conf` yalnızca sahibi root ise ve grup/diğerleri yazamıyorsa okunur.
 
 ## Geri dönüş
 
