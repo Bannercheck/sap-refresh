@@ -124,3 +124,8 @@ def test_edit_other_fields_allowed_while_run_open(auth, csrf, paths):  # noqa: F
     r = auth.post("/systems/XYZ", data=form, follow_redirects=False)
     assert r.status_code == 303
     assert load_system_for(paths, "XYZ").client == "400"
+
+
+def test_logged_in_footer_shows_version(auth):  # noqa: F811
+    from app.version import get_version
+    assert f"sürüm {get_version()}" in auth.get("/systems").text

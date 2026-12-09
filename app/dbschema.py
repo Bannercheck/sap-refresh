@@ -15,32 +15,48 @@ class SchemaError(Exception):
     pass
 
 
-def migrate(conn: sqlite3.Connection, migrations: Sequence[Migration], name: str) -> None:
-    """Eksik geçişleri sırayla, her birini kendi işleminde çalıştırır."""
-    current = conn.execute("PRAGMA user_version").fetchone()[0]
-    target = len(migrations)
+def _check(current: int, target: int, name: str) -> None:
     if current > target:
         raise SchemaError(f"{name}: veritabanı daha yeni bir sürümle oluşturulmuş "
                           f"(şema {current}, bu sürüm en çok {target}); "
                           "uygulamayı güncelleyin ya da yedekten geri dönün")
+
+
+def migrate(conn: sqlite3.Connection, migrations: Sequence[Migration], name: str) -> None:
+    """Eksik geçişleri sırayla, her birini kendi `BEGIN IMMEDIATE` işleminde çalıştırır.
+
+    Sürüm, yazma kilidi alındıktan sonra işlem içinde yeniden okunur: eşzamanlı iki açılış
+    aynı geçişi iki kez uygulamaz (ikincisi kilidi bekler, sonra güncel sürümü görür)."""
+    target = len(migrations)
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    _check(current, target, name)
+    if current == target:
+        return
     saved, conn.isolation_level = conn.isolation_level, None  # BEGIN/COMMIT elle
     try:
-        _apply(conn, migrations, current, target)
+        while _apply_next(conn, migrations, target, name):
+            pass
     finally:
         conn.isolation_level = saved
 
 
-def _apply(conn, migrations, current: int, target: int) -> None:
-    for version in range(current, target):
-        try:
-            conn.execute("BEGIN")
-            migrations[version](conn)
-            conn.execute(f"PRAGMA user_version = {version + 1}")
+def _apply_next(conn, migrations, target: int, name: str) -> bool:
+    """Bir sonraki geçişi uygular; yapılacak geçiş kalmadıysa False."""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        _check(current, target, name)
+        if current == target:
             conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+            return False
+        migrations[current](conn)
+        conn.execute(f"PRAGMA user_version = {current + 1}")
+        conn.execute("COMMIT")
+        return True
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def script(sql: str) -> Migration:

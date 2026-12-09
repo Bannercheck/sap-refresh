@@ -2,6 +2,7 @@
 
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -138,12 +139,27 @@ def test_paths_default_unchanged(monkeypatch):
 
 # --- healthz ---
 
-def test_healthz_without_login(tmp_path):
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_healthz_version_only_for_loopback(tmp_path, host):
     paths = Paths(tmp_path / "inv", tmp_path / "steps", tmp_path / "data")
-    client = TestClient(create_app(paths, secure_cookies=False))
+    client = TestClient(create_app(paths, secure_cookies=False), client=(host, 50000))
     r = client.get("/healthz", follow_redirects=False)
     assert r.status_code == 200
     assert r.json() == {"status": "ok", "version": version_mod.get_version()}
+
+
+def test_healthz_remote_client_gets_status_only(tmp_path):
+    paths = Paths(tmp_path / "inv", tmp_path / "steps", tmp_path / "data")
+    app = create_app(paths, secure_cookies=False)
+    r = TestClient(app, client=("10.1.2.3", 50000)).get("/healthz")
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+def test_login_page_hides_version(tmp_path):
+    paths = Paths(tmp_path / "inv", tmp_path / "steps", tmp_path / "data")
+    r = TestClient(create_app(paths, secure_cookies=False)).get("/login")
+    assert r.status_code == 200 and version_mod.get_version() not in r.text
+    assert "sürüm" not in r.text
 
 
 # --- busy ---
@@ -240,3 +256,31 @@ def test_cli_reports_newer_database(dirs, tmp_path, capsys):
         c.execute("PRAGMA user_version = 99")
     assert main([*dirs, "start", "--sid", "XYZ"]) == 2
     assert "daha yeni bir sürümle" in capsys.readouterr().err
+
+
+def test_concurrent_open_applies_migration_once(tmp_path):
+    """İki bağlantı aynı anda açılırsa geçiş bir kez uygulanır (BEGIN IMMEDIATE + yeniden okuma)."""
+    import threading
+    import time
+    from app.dbschema import migrate
+    path = tmp_path / "m.db"
+    seen = []
+    other_done = threading.Event()
+
+    def other():
+        with closing(sqlite3.connect(path, timeout=10)) as c:
+            migrate(c, steps, "m.db")
+        other_done.set()
+
+    def first(conn):
+        seen.append("first")
+        if len(seen) == 1:  # yalnızca ilk uygulamada ikinci açılışı başlat
+            threading.Thread(target=other, daemon=True).start()
+            time.sleep(0.5)  # ikinci açılış sürümü okuyup kilidi beklesin
+
+    steps = [first]
+    with closing(sqlite3.connect(path, timeout=10)) as c:
+        migrate(c, steps, "m.db")
+    assert other_done.wait(10)
+    assert seen == ["first"]
+    assert _user_version(path) == 1

@@ -8,6 +8,7 @@ istekler `/login`'e yönlenir; yalnızca `/login`, `/healthz` ve `/static/*` gir
 
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
 import threading
@@ -134,6 +135,17 @@ def _render(request: Request, name: str, context: dict | None = None,
     ctx.update(context or {})
     return templates.TemplateResponse(request, name, ctx, status_code=status_code,
                                       headers=headers)
+
+
+def _is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)  # ::ffff:127.0.0.1
+    return (mapped or ip).is_loopback
+
 
 
 def _same(a: str | None, b: str | None) -> bool:
@@ -344,8 +356,12 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
 
     @app.get("/healthz")
-    def healthz():  # girişsiz; yalnızca durum ve sürüm
-        return JSONResponse({"status": "ok", "version": get_version()})
+    def healthz(request: Request):
+        """Girişsiz. Sürüm yalnızca loopback istemciye (güncelleyicinin sağlık denetimi);
+        diğerlerine yalnızca durum."""
+        if _is_loopback(request):
+            return JSONResponse({"status": "ok", "version": get_version()})
+        return JSONResponse({"status": "ok"})
 
     # --- giriş ve çıkış ---
 

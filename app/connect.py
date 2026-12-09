@@ -12,6 +12,7 @@ import asyncio
 import os
 import re
 import shlex
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -74,12 +75,28 @@ def _head(text: str) -> str:
                       if line.strip())[:STDOUT_LIMIT]
 
 
+MIN_SCRUB = 4  # bundan kısa parolada gizleme yanlış eşleşir: uzak çıktı tümüyle bastırılır
+HIDDEN = "ayrıntı gizlendi"
+
+
 def _scrub(text: str, secret: str | None) -> str:
-    return text.replace(secret, "***") if secret else text
+    for s in {secret or "", (secret or "").strip()}:
+        if s:
+            text = text.replace(s, "***")
+    return text
 
 
-def _describe(exc: BaseException) -> str:
-    """Kullanıcıya gösterilecek kısa neden. Parola içermez (çağıran ayrıca _scrub uygular)."""
+def _clean(text: str, secret: str | None) -> str:
+    """Uzaktan gelen metin: önce parola gizlenir (boşlukları kırpılmış hali de), sonra kırpılır.
+    Parola MIN_SCRUB'dan kısaysa metin tümüyle bastırılır (boş döner)."""
+    if secret is not None and len(secret.strip()) < MIN_SCRUB:
+        return ""
+    return _head(_scrub(str(text or ""), secret))
+
+
+def _describe(exc: BaseException, secret: str | None = None) -> str:
+    """Kullanıcıya gösterilecek kısa neden. Sabit metinler gizlenmez (kısa parola onları
+    bozmasın); sunucudan gelen neden (`reason`) _clean'den geçer."""
     if isinstance(exc, asyncssh.PermissionDenied):
         return "kimlik doğrulama başarısız"
     if isinstance(exc, asyncssh.HostKeyNotVerifiable):
@@ -87,7 +104,7 @@ def _describe(exc: BaseException) -> str:
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
         return f"{TIMEOUT} sn içinde yanıt gelmedi"
     if isinstance(exc, asyncssh.Error):
-        return exc.reason or type(exc).__name__
+        return (_clean(exc.reason, secret) or HIDDEN) if exc.reason else type(exc).__name__
     if isinstance(exc, OSError):
         return f"bağlantı kurulamadı: {exc.strerror or type(exc).__name__}"
     if isinstance(exc, asyncssh.KeyImportError):
@@ -142,7 +159,7 @@ class Connector:
         except (asyncssh.Error, OSError, TimeoutError, asyncio.TimeoutError,
                 asyncssh.KeyImportError) as exc:
             # Neden zinciri bağlanmaz: istisna metni hiçbir yere parola taşımasın.
-            raise ConnectError(_scrub(f"{what} başarısız: {_describe(exc)}", secret)) from None
+            raise ConnectError(f"{what} başarısız: {_describe(exc, secret)}") from None
 
     def _require_known(self, host: str) -> None:
         if not self.is_known(host):
@@ -150,7 +167,7 @@ class Connector:
 
     def _opts(self, system: System) -> dict:
         return {"port": self.port, "username": system.ssh_user,
-                "known_hosts": str(self.known_hosts), "agent_path": None,
+                "known_hosts": str(self.known_hosts), "agent_path": None, "config": [],
                 "connect_timeout": self.timeout}
 
     # --- 1. parmak izi ---
@@ -164,21 +181,70 @@ class Connector:
             raise ConnectError("Sunucu host anahtarı vermedi")
         return key.get_fingerprint("sha256")
 
-    def confirm_fingerprint(self, host: str, fingerprint: str) -> None:
-        """Gösterilen parmak izi sunucunun şu anki anahtarıyla aynıysa known_hosts'a yazar."""
+    def _current_key(self, host: str, fingerprint: str):
         key = self._fetch_key(host)
         if key is None or key.get_fingerprint("sha256") != fingerprint:
             raise ConnectError("Sunucunun parmak izi gösterilenden farklı (değişti); yeniden "
                                "getirip karşılaştırın")
-        if self.is_known(host):
-            return
+        return key
+
+    def _line(self, host: str, key) -> str:
         public = key.export_public_key("openssh").decode().split()[:2]
+        return f"{self._entry(host)} {' '.join(public)}"
+
+    def confirm_fingerprint(self, host: str, fingerprint: str) -> None:
+        """Gösterilen parmak izi sunucunun şu anki anahtarıyla aynıysa known_hosts'a yazar.
+        Host başka bir parmak iziyle kayıtlıysa hata: değişim ayrı akıştır
+        (`replace_fingerprint`)."""
+        key = self._current_key(host, fingerprint)
+        if self.is_known(host):
+            known = self.known_fingerprint(host)
+            if known == fingerprint:
+                return
+            raise ConnectError(f"{host} başka bir parmak iziyle kayıtlı ({known or 'okunamadı'}); "
+                               "Sunucu anahtarı değişti: değiştir akışını kullanın")
         path = Path(self.known_hosts)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             os.fchmod(fh.fileno(), 0o600)
-            fh.write(f"{self._entry(host)} {' '.join(public)}\n")
+            fh.write(self._line(host, key) + "\n")
+
+    def _rewrite(self, host: str, new_line: str | None) -> None:
+        """known_hosts'u host satırları çıkarılmış (ve varsa yeni satır eklenmiş) olarak atomik
+        yeniden yazar (geçici dosya + os.replace, 600)."""
+        path = Path(self.known_hosts)
+        entry = self._entry(host)
+        lines = [line for line in self._lines() if line.split()[:1] != [entry]]
+        if new_line:
+            lines.append(new_line)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".known_hosts.", dir=path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("".join(f"{line}\n" for line in lines))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+    def replace_fingerprint(self, host: str, fingerprint: str, old_fingerprint: str) -> None:
+        """Sunucu anahtarı değişti: kayıtlı parmak izi `old_fingerprint` ise ve sunucunun şu
+        anki anahtarı `fingerprint` ise eski satırı silip yenisini yazar (atomik)."""
+        if self.known_fingerprint(host) != old_fingerprint:
+            raise ConnectError("Kayıtlı parmak izi gösterilenden farklı; sayfayı yenileyip "
+                               "yeniden deneyin")
+        key = self._current_key(host, fingerprint)
+        self._rewrite(host, self._line(host, key))
+
+    def forget(self, host: str) -> None:
+        """Host'un onayını siler (ör. sistemin host'u değişince)."""
+        if self.is_known(host):
+            self._rewrite(host, None)
 
     # --- 2. SSH anahtarı ---
 
@@ -190,7 +256,10 @@ class Connector:
         path = self.key_path(sid)
         if not path.exists():
             key = asyncssh.generate_private_key("ssh-ed25519", comment=f"sap-refresh {sid}")
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:  # eşzamanlı istek üretti: var olanı kullan
+                return path
             with os.fdopen(fd, "wb") as fh:
                 fh.write(key.export_private_key("openssh"))
             Path(str(path) + ".pub").write_bytes(key.export_public_key("openssh"))
@@ -220,8 +289,9 @@ class Connector:
                                     **self._opts(system)) as conn:
                 res = await conn.run(f"sh -c {shlex.quote(script)}", check=False)
             if res.exit_status != 0:
-                raise ConnectError(_scrub("authorized_keys güncellenemedi: "
-                                          f"{_head(res.stderr) or res.exit_status}", password))
+                detail = _clean(res.stderr, password)
+                raise ConnectError("authorized_keys güncellenemedi: "
+                                   f"{detail or f'çıkış kodu {res.exit_status}'}")
 
         self._run(add(), password, "Parola ile bağlantı")
         self._check_key_login(system, path)
@@ -277,7 +347,7 @@ class Connector:
                         answered += 1
                         seen = ""
                 result = await proc.wait(check=False)
-            out = _scrub(_head(seen), password)
+            out = _clean(seen, password)
             if result.exit_status != 0 or not answered:
                 raise ConnectError(
                     f"hdbuserstore başarısız (çıkış kodu {result.exit_status}"

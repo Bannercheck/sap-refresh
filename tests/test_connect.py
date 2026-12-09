@@ -229,3 +229,97 @@ def test_default_runner_factory_uses_tool_known_hosts(tmp_path):
     assert isinstance(runner, SSHRunner) and runner._known_hosts_file == paths.known_hosts
     custom = lambda system: "x"  # noqa: E731
     assert with_known_hosts(custom, paths) is custom
+
+
+# --- gizleme (önce gizle, sonra kırp) ---
+
+def test_scrub_before_truncate_and_stripped_password():
+    from app.connect import _clean
+    from app.steps.check import STDOUT_LIMIT
+    secret = "  Gizli-Parola-1  "
+    text = "x" * (STDOUT_LIMIT - 5) + "Gizli-Parola-1 sonu"
+    out = _clean(text, secret)
+    assert "Gizli" not in out and "***" in out
+    assert "Gizli-Parola-1" not in _clean("hata: Gizli-Parola-1", secret)
+    assert _clean("hata: tamam", "abc") == ""  # kısa parola: çıktı tümüyle bastırılır
+    assert _clean("satır1\nsatır2", None) == "satır1 | satır2"
+
+
+def test_short_password_does_not_mangle_messages(conn, server):
+    trust(conn, server)
+    with pytest.raises(ConnectError) as exc:
+        conn.install_key(SYSTEM, "ar")
+    # Sabit metin gizlemeyle bozulmaz ("başarısız" içinde "ar" var).
+    assert "kimlik doğrulama başarısız" in str(exc.value)
+
+
+def test_ensure_key_race_uses_existing(conn, monkeypatch):
+    path = conn.ensure_key(SYSTEM.sid)
+    first = path.read_bytes()
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    assert conn.ensure_key(SYSTEM.sid) == path
+    assert path.read_bytes() == first
+
+
+# --- parmak izi değişimi ---
+
+def _write_other_key(conn, server):
+    other = asyncssh.generate_private_key("ssh-ed25519").export_public_key("openssh").decode()
+    conn.known_hosts.parent.mkdir(parents=True, exist_ok=True)
+    conn.known_hosts.write_text(f"10.0.0.5 {other}[127.0.0.1]:{server.port} {other}")
+    return asyncssh.import_public_key(other).get_fingerprint("sha256")
+
+
+def test_confirm_on_known_host_with_different_fingerprint_errors(conn, server):
+    old_fp = _write_other_key(conn, server)
+    with pytest.raises(ConnectError, match="Sunucu anahtarı değişti"):
+        conn.confirm_fingerprint(SYSTEM.host, server.fingerprint)
+    assert conn.known_fingerprint(SYSTEM.host) == old_fp
+
+
+def test_replace_fingerprint_rewrites_atomically(conn, server):
+    old_fp = _write_other_key(conn, server)
+    with pytest.raises(ConnectError):
+        conn.replace_fingerprint(SYSTEM.host, "SHA256:sahte", old_fp)
+    with pytest.raises(ConnectError, match="Kayıtlı"):
+        conn.replace_fingerprint(SYSTEM.host, server.fingerprint, "SHA256:baska-eski")
+    conn.replace_fingerprint(SYSTEM.host, server.fingerprint, old_fp)
+    assert conn.known_fingerprint(SYSTEM.host) == server.fingerprint
+    lines = conn.known_hosts.read_text().splitlines()
+    assert len(lines) == 2 and lines[0].startswith("10.0.0.5 ")
+    assert mode(conn.known_hosts) == 0o600
+    assert not list(conn.known_hosts.parent.glob(".known_hosts*"))
+
+
+def test_forget_host_removes_only_that_entry(conn, server):
+    _write_other_key(conn, server)
+    conn.forget(SYSTEM.host)
+    assert not conn.is_known(SYSTEM.host)
+    assert conn.known_hosts.read_text().startswith("10.0.0.5 ")
+
+
+def test_connector_ignores_user_ssh_config():
+    c = Connector(known_hosts=Path("/k"), keys_dir=Path("/d"))
+    opts = c._opts(SYSTEM)
+    assert opts["config"] == [] and opts["agent_path"] is None
+    assert opts["known_hosts"] == "/k"
+
+
+# --- SSHRunner yalıtımı ---
+
+def test_ssh_runner_uses_only_tool_known_hosts(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    pub = asyncssh.generate_private_key("ssh-ed25519").export_public_key("openssh").decode()
+    (home / ".ssh" / "known_hosts").write_text(f"10.0.0.9 {pub}")
+    monkeypatch.setenv("HOME", str(home))
+    kh = tmp_path / "known_hosts"
+    kh.write_text(f"127.0.0.1 {pub}")
+    runner = SSHRunner(SYSTEM, known_hosts=kh)
+    known = runner._known_hosts()
+    assert known.match("127.0.0.1", "127.0.0.1", 22)[0]
+    assert not known.match("10.0.0.9", "10.0.0.9", 22)[0]
+    opts = runner._options()
+    assert opts["agent_path"] is None and opts["config"] == []
+    plain = SSHRunner(SYSTEM, known_hosts=tmp_path / "yok")._options()
+    assert "agent_path" not in plain and "config" not in plain and plain["known_hosts"] == ()
