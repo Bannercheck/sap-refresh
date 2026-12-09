@@ -1,15 +1,19 @@
 """Ortak servis katmanı: CLI ve web arayüzünün paylaştığı yükleme ve okuma işlemleri."""
 
+import fcntl
 import functools
 import json
+import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import catalog_local
 from app.engine.catalog import ID_RE, CatalogError, StepDef, load_catalog
 from app.engine.engine import Engine
 from app.engine.inventory import SID_RE, InventoryError, System, load_system
 from app.engine.runner import CommandResult, Runner, SSHRunner
-from app.engine.store import Store
+from app.engine.store import RunRow, Store
 from app.steps import HANDLERS
 
 STATE_NAMES = {
@@ -27,6 +31,16 @@ class ServiceError(Exception):
     pass
 
 
+class CatalogLocked(ServiceError):
+    """Tamamlanmamış çalıştırma varken katalog değiştirilemez."""
+
+    def __init__(self, runs: list[RunRow]):
+        self.runs = runs
+        listed = ", ".join(f"{r.id} ({r.sid})" for r in runs)
+        super().__init__(f"Tamamlanmamış çalıştırma var (No {listed}): tüm çalıştırmalar "
+                         "tamamlanana kadar katalog değiştirilemez")
+
+
 @dataclass(frozen=True)
 class Paths:
     inventory: Path
@@ -42,6 +56,11 @@ class Paths:
     def known_hosts(self) -> Path:
         """Aracın kendi known_hosts dosyası (yalnızca kullanıcının onayladığı parmak izleri)."""
         return Path(self.data).resolve() / "known_hosts"
+
+    @property
+    def local_catalog(self) -> Path:
+        """Yerel katalog katmanı (Katalog ekranı); sürüm güncellemesinde korunur."""
+        return Path(self.data).resolve() / catalog_local.LOCAL_FILE
 
 
 class NoConnection:
@@ -80,10 +99,17 @@ def load_system_for(paths: Paths, sid: str) -> System:
     return system
 
 
+def load_catalog_full(paths: Paths) -> list[StepDef]:
+    """Birleşik katalog: sürüm kataloğu (`steps/`) + yerel katman. CLI ve web hep bunu kullanır;
+    yerel dosya yoksa sürüm kataloğunun aynısıdır. Hata: CatalogError."""
+    base = load_catalog(Path(paths.catalog))
+    return catalog_local.merge_checked(base, catalog_local.read_local(paths.local_catalog)).steps
+
+
 def load_catalog_safe(paths: Paths) -> tuple[list[StepDef], str | None]:
     """(katalog, None) ya da katalog yüklenemezse ([], hata metni)."""
     try:
-        return load_catalog(Path(paths.catalog)), None
+        return load_catalog_full(paths), None
     except CatalogError as exc:
         return [], str(exc)
 
@@ -97,11 +123,45 @@ def open_store(paths: Paths) -> Store:
 def build_engine(paths: Paths, sid: str, runner: Runner | None = None) -> Engine:
     system = load_system_for(paths, sid)
     try:
-        catalog = load_catalog(Path(paths.catalog))
+        catalog = load_catalog_full(paths)
     except CatalogError as exc:
         raise ServiceError(str(exc)) from exc
     return Engine(open_store(paths), system, catalog,
                   runner if runner is not None else NoConnection(), Path(paths.data), HANDLERS)
+
+
+def open_runs_all(paths: Paths) -> list[RunRow]:
+    """Tüm sistemlerin tamamlanmamış (DONE olmayan) çalıştırmaları; depo yoksa boş."""
+    if not (Path(paths.data) / "state.db").exists():
+        return []
+    return sorted((r for r in open_store(paths).list_runs() if r.state != "DONE"),
+                  key=lambda r: r.id)
+
+
+@contextmanager
+def _catalog_file_lock(paths: Paths):
+    data = Path(paths.data)
+    data.mkdir(parents=True, exist_ok=True)
+    fd = os.open(data / f".{catalog_local.LOCAL_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def edit_local_catalog(paths: Paths, change):
+    """Yerel katalogu değiştirir: change(sürüm kataloğu, yerel veri) → (yeni yerel veri, sonuç).
+    Açık çalıştırma varsa CatalogLocked; sürüm kataloğu ya da yerel dosya bozuksa CatalogError.
+    Dosya kilidi altında oku-değiştir-yaz (atomik, 600); sonucu döner."""
+    with _catalog_file_lock(paths):
+        runs = open_runs_all(paths)
+        if runs:
+            raise CatalogLocked(runs)
+        base = load_catalog(Path(paths.catalog))
+        new, result = change(base, catalog_local.read_local(paths.local_catalog))
+        catalog_local.write_local(paths.local_catalog, new)
+        return result
 
 
 def _step_dir(paths: Paths, run_id: int, step_id: str) -> Path:
