@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from app import cli_ops
+from app.dbschema import SchemaError
 from app.engine.catalog import CatalogError, StepDef, load_catalog
 from app.engine.engine import Engine, EngineError
 from app.engine.inventory import InventoryError, System
@@ -32,9 +34,12 @@ class CliError(Exception):
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m app.cli",
                                 description="SAP refresh ABAP adımları")
-    p.add_argument("--inventory", default="inventory", help="envanter dizini (<SID>.yaml)")
-    p.add_argument("--catalog", default="steps", help="adım kataloğu dizini")
-    p.add_argument("--data", default="data", help="durum ve kayıt dizini")
+    p.add_argument("--inventory", help="envanter dizini (<SID>.yaml; ortam: "
+                   "SAP_REFRESH_INVENTORY, varsayılan inventory)")
+    p.add_argument("--catalog", help="adım kataloğu dizini (ortam: SAP_REFRESH_STEPS, "
+                   "varsayılan steps)")
+    p.add_argument("--data", help="durum ve kayıt dizini (ortam: SAP_REFRESH_DATA, "
+                   "varsayılan data)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("plan", help="çalıştırmadan komut dökümü").add_argument("--sid", required=True)
@@ -75,6 +80,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8080, help="port (varsayılan 8080)")
     s.add_argument("--insecure-cookies", action="store_true",
                    help=f"çerezlerde Secure bayrağı olmaz (yalnızca --host {LOCALHOST})")
+    cli_ops.add_tls_options(s)
+    cli_ops.add_commands(sub)
     return p
 
 
@@ -143,16 +150,17 @@ def _system(args, paths: Paths) -> int:
 
 
 def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> int:
-    if args.insecure_cookies and args.host != LOCALHOST:
-        raise CliError(f"--insecure-cookies yalnızca --host {LOCALHOST} ile kullanılır; "
-                       "düz HTTP ile ağa açılmaz")
+    try:
+        ssl = cli_ops.tls_options(args)
+    except cli_ops.OpsError as exc:
+        raise CliError(str(exc)) from None
     import uvicorn
 
     from app.web.main import create_app
 
     app = create_app(paths, runner_factory=runner_factory,
                      secure_cookies=not args.insecure_cookies)
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, **ssl)
     return 0
 
 
@@ -181,9 +189,15 @@ def _diff_lines(data: dict) -> list[str]:
 
 
 def _run(args, runner_factory: Callable[[System], Runner]) -> int:
-    paths = Paths(Path(args.inventory), Path(args.catalog), Path(args.data))
+    paths = cli_ops.resolve_paths(args)
     runner_factory = with_known_hosts(runner_factory, paths)
     catalog_dir, data = paths.catalog, paths.data
+    try:
+        code = cli_ops.run(args, paths)
+    except cli_ops.OpsError as exc:
+        raise CliError(str(exc)) from None
+    if code is not None:
+        return code
 
     if args.command == "user":
         return _user(args, data)
@@ -276,7 +290,8 @@ def main(argv: list[str] | None = None,
         return exc.code if isinstance(exc.code, int) else 2
     try:
         return _run(args, runner_factory)
-    except (EngineError, InventoryError, CatalogError, ServiceError, CliError) as exc:
+    except (EngineError, InventoryError, CatalogError, ServiceError, CliError,
+            SchemaError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 2
 

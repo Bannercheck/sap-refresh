@@ -1,0 +1,4 @@
+# Paket derlemesinde bağımlılık sınırları (scripts/build_package.sh, uv --constraint).
+# cryptography 51, asyncssh 2.24 içe aktarılırken her komutta DSA kullanımdan kalkma uyarısı
+# basar; geliştirme ortamında sınanan 50.x serisinde kalınır.
+cryptography<51

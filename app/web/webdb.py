@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from app.dbschema import migrate, script
+
 MAX_FAILURES = 5
 LOCK_DURATION = timedelta(minutes=15)
 SESSION_IDLE = timedelta(hours=8)
@@ -39,6 +41,9 @@ CREATE TABLE IF NOT EXISTS audit (
     detail TEXT NOT NULL DEFAULT ''
 );
 """
+
+# Sürüm 1: ilk şema. Yeni geçişler listenin sonuna eklenir.
+_MIGRATIONS = [script(_SCHEMA)]
 
 
 @dataclass(frozen=True)
@@ -76,8 +81,8 @@ class WebDb:
             os.fchmod(fd, 0o600)  # var olan dosya da daraltılır
         finally:
             os.close(fd)
-        with self._tx() as c:
-            c.executescript(_SCHEMA)
+        with closing(sqlite3.connect(self.path)) as c:
+            migrate(c, _MIGRATIONS, self.path.name)
 
     @contextmanager
     def _tx(self):

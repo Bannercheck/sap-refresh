@@ -1,7 +1,7 @@
 """Web arayüzü (FastAPI + Jinja2): giriş, çıkış, görüntüleme ve çalıştırma işlemleri.
 
 Durum değiştiren her istek POST'tur ve CSRF belirteci ister (`require_csrf`). Girişsiz
-istekler `/login`'e yönlenir; yalnızca `/login` ve `/static/*` girişsiz açıktır.
+istekler `/login`'e yönlenir; yalnızca `/login`, `/healthz` ve `/static/*` girişsiz açıktır.
 `advance` arka planda (`Worker`) yürür; diğer işlemler senkrondur. İşlem hataları 500 değil,
 çalıştırma sayfasında tek kullanımlık, oturuma bağlı bir hata bandıdır (`FlashStore`).
 """
@@ -17,7 +17,7 @@ from typing import Callable
 
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
@@ -34,6 +34,7 @@ from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, build_e
 from app.steps import HANDLERS
 from app.systems import (FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system, clean_form,
                          form_from_system, open_runs, update_system)
+from app.version import get_version
 from app.web.auth import authenticate
 from app.web.webdb import WebDb
 from app.web.worker import Worker
@@ -101,7 +102,7 @@ templates.env.filters["fmt_time"] = _fmt_time
 templates.env.globals.update(state_names=STATE_NAMES, phase_names=PHASE_NAMES,
                              step_status_names=STEP_STATUS_NAMES, run_states=RUN_STATES,
                              action_names=ACTION_NAMES, advanceable=ADVANCEABLE,
-                             locked_message=LOCKED)
+                             locked_message=LOCKED, app_version=get_version())
 
 
 class LoginRequired(Exception):
@@ -341,6 +342,10 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                                               "message": "Sayfa bulunamadı"}, status_code=404)
 
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
+
+    @app.get("/healthz")
+    def healthz():  # girişsiz; yalnızca durum ve sürüm
+        return JSONResponse({"status": "ok", "version": get_version()})
 
     # --- giriş ve çıkış ---
 

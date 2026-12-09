@@ -284,6 +284,7 @@ input:disabled { background: var(--disabled-bg); color: var(--disabled-fg); }
 
 /* ---------- Sayfa ---------- */
 .page { max-width: 74rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+.site-footer { max-width: 74rem; margin: -2rem auto 0; padding: 0 1rem 1.5rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1rem; }
 .page-head h1 { margin: 0; }
 .run-sid { color: var(--muted); font-weight: 600; }
