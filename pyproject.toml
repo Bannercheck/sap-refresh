@@ -1,0 +1,12 @@
+[project]
+name = "sap-refresh"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["pyyaml", "asyncssh", "fastapi", "uvicorn", "jinja2", "python-multipart"]
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

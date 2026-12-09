@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block alerts %}{% include "_run_alerts.html" %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Çalıştırma {{ run.id }} <span class="run-sid">({{ run.sid }})</span></h1>
+  <nav class="run-nav" aria-label="Çalıştırma sayfaları">
+    <ul>
+      <li><a class="btn btn-ghost" href="/runs/{{ run.id }}/report">{{ icon("i-doc") }}<span>Teslim raporu</span></a></li>
+      <li><a class="btn btn-ghost" href="/runs/{{ run.id }}/audit">{{ icon("i-list") }}<span>İşlem kaydı</span></a></li>
+    </ul>
+  </nav>
+</div>
+{% include "_steps.html" %}
+{% if disabled %}
+<section class="disabled-steps panel" aria-labelledby="disabled-heading">
+  <h2 id="disabled-heading">Kapalı adımlar</h2>
+  <p>Katalogda kapalı (<code>enabled: false</code>) adımlar çalıştırmaya girmez.</p>
+  <ul class="step-list compact-list">
+    {% for s in disabled %}
+    <li class="step"><span class="step-title">{{ s.title }}</span> <code class="step-id">{{ s.id }}</code></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,73 @@
+# sap-refresh
+
+SAP sistem refresh'inin ABAP tarafındaki adımlarını yürüten komut satırı aracı. DB restore kapsam dışıdır; ayrı araçla yapılır ve tamamlandığı elle onaylanır.
+
+Okuma yalnızca `hdbsql` ile (salt okunur), yazma yalnızca `R3trans` ile yapılır. Her `advance` ilk adımdan önce bağlı sistemin SID'ini envanterle karşılaştırır (uyuşmazsa hiçbir adım çalışmaz); yazan her adımdan önce (R3trans export/import) bu karşılaştırma yinelenir. Aynı çalıştırmada aynı anda yalnızca bir işlem (`advance`, `retry`, `skip`, `done`, `confirm-restore`) çalışabilir; diğeri "başka bir işlem bu çalıştırmada çalışıyor" hatasıyla durur. Parola saklanmaz: SSH anahtar dosyası ve `hdbuserstore` anahtarı kullanılır; maskelenen kolonlar diske `sha256:...` olarak yazılır.
+
+## Kurulum
+
+Python 3.12 veya üstü gerekir.
+
+```sh
+pip install -e '.[dev]'
+python -m pytest -q
+```
+
+Envanter: `inventory/ORNEK.yaml` dosyasını `inventory/<SID>.yaml` olarak kopyalayıp değerleri doldurun (host, instance no, şema, client, `<sid>adm` kullanıcısı, SSH anahtar dosyasının yolu, `hdbuserstore` anahtarının adı, çalışma dizini, komşu sistemler, yasak SID listesi). Depoya gerçek host ya da anahtar koymayın.
+
+> **Uyarı — `work_dir`:** R3trans export dosyası (`.dat`) bu dizine yazılır ve restore boyunca RFC tablolarının **tek kopyasıdır**. `work_dir`, sunucu yeniden başlatıldığında ve DB restore sırasında silinmeyen kalıcı bir dizin olmalıdır (ör. `/usr/sap/<SID>/refresh`). `/tmp` ve `/var/tmp` altındaki dizinler envanter yüklenirken reddedilir.
+
+Gerçek envanter dosyaları (`inventory/*.yaml`) `.gitignore` ile depo dışında tutulur; yalnızca `inventory/ORNEK.yaml` depodadır.
+
+Adım kataloğu `steps/*.yaml` dosyalarındadır; dosyalar ad sırasıyla, adımlar dosya içindeki sırayla çalışır. `# Faz 0'da doğrulanacak` yorumlu tablolar pilot sistemde henüz doğrulanmamıştır.
+
+### Katalog alanları: `enabled`, `capture`, `show`
+
+- **`enabled`** (isteğe bağlı, `true`/`false`, varsayılan `true`): `enabled: false` olan adım katalogda doğrulanır ama çalıştırmaya girmez; `start`, `advance` ve `plan` onu içermez. `plan`, komut dökümünden sonra kapalı adımları `kapalı  <id>  <başlık>` satırlarıyla listeler. Açık bir `import` adımı, aynı `name` ile açık bir `export` adımı ister. Faz 0'da doğrulanacak yeni adımlar (`cors_parametre`, `strustsso2_*`) kapalı gelir.
+- **`capture`** adım türü: `params.command` komutunu çalıştırır, stdout'u satır satır kaydeder (`check` ile aynı yer tutucular: `{sid} {instance_no} {schema} {client} {hdb_key}`). Fazları `snapshot` gibidir (1–2 faz, sırada); ikinci fazda öncesiyle karşılaştırılır, `expect_no_diff: true` ise fark adımı `failed` yapar. Kayıtlar snapshot düzenindedir (`OUTPUT` tablosu, `LINE` kolonu); fark `diff RUN STEP` ile görülür. Komut başarısızsa mesaja yalnızca stderr girer.
+- **`show`** (yalnızca `manual`, isteğe bağlı): elle yapılacak adımda gösterilecek `snapshot` ya da `capture` adımlarının id listesi, ör. `show: [httpurlloc]`.
+
+## Komutlar
+
+```
+python -m app.cli [--inventory inventory] [--catalog steps] [--data data] <komut>
+```
+
+| Komut | Ne yapar |
+|---|---|
+| `plan --sid SID` | Çalıştırmadan tüm komutların dökümünü basar; sisteme bağlanmaz |
+| `start --sid SID` | Yeni çalıştırma açar, numarasını basar |
+| `advance RUN` | Sıradaki adımları çalıştırır; hata, elle yapılacak adım ya da Restore bekleniyor durumunda durur ve durumu basar |
+| `status RUN` | Çalıştırma durumu ve her adım: `faz  durum  id  başlık  mesaj` |
+| `confirm-restore RUN` | Restore tamamlandı onayı; Post process'e geçer |
+| `done RUN STEP PHASE [--note METİN]` | Elle yapılan adımı tamamlandı işaretler |
+| `retry RUN STEP PHASE` | Başarısız adımı yeniden denenecek yapar |
+| `skip RUN STEP PHASE --reason METİN` | Adımı gerekçeyle atlar |
+| `diff RUN STEP` | Snapshot adımının öncesi/sonrası farkını basar (değişen, eksik, yeni) |
+| `serve [--host 127.0.0.1] [--port 8080] [--insecure-cookies]` | Web arayüzünü başlatır (aşağıya bakın) |
+
+Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
+
+## Web arayüzü
+
+```sh
+python -m app.cli user add ayse          # parola iki kez sorulur, en az 12 karakter
+python -m app.cli serve --insecure-cookies   # yalnızca bu makineden: http://127.0.0.1:8080
+```
+
+- Girişsiz yalnızca `/login` ve `/static/*` açıktır. Oturum çerezi (`sr_session`) `HttpOnly`, `SameSite=Strict` ve varsayılan olarak `Secure`'dur; `Secure` çerez düz HTTP üzerinden geri gönderilmez. Bu yüzden `serve` ağa açılacaksa (`--host 127.0.0.1` dışında) önüne TLS sonlandıran bir ters vekil koyun; `--insecure-cookies` yalnızca `--host 127.0.0.1` ile kabul edilir, aksi hâlde komut çıkış kodu 2 ile durur.
+- 5 hatalı girişte hesap 15 dakika kilitlenir; hata mesajı kilit durumunu ayırt etmez. Başarılı giriş ve çıkış işlem kaydına yazılır.
+- Sayfalar: çalıştırmalar listesi, sistem başına komut dökümü (`/plan/<SID>`), çalıştırma sayfası (faz şeridi, faz başına adımlar, kapalı adımlar; açıkken 2 saniyede bir yenilenir), snapshot farkı, yazdırılabilir teslim raporu ve işlem kaydı.
+- Dış kaynak yok: betik (`htmx.min.js` 2.x), stil ve ikonlar `app/web/static/` altından sunulur.
+
+## Bir refresh'in akışı
+
+1. `plan --sid C4Q` ile komut dökümünü gözden geçirin.
+2. `start --sid C4Q` → çalıştırma numarası, ör. `1`.
+3. **Ön hazırlık:** `advance 1`. Snapshot'lar alınır, RFC tabloları R3trans ile dışa alınır. Elle yapılacak adımda durur: talimatı uygulayın, `done 1 spnego pre`, tekrar `advance 1`. Bitince durum **Restore bekleniyor** olur.
+4. DB restore'u ayrı araçla yapın, sonra `confirm-restore 1`.
+5. **Post process:** `advance 1`. Sistem ayakta mı kontrol edilir, snapshot'lar yeniden okunup karşılaştırılır, SECSTORE temizliğinden sonra RFC tabloları geri yüklenir. Elle yapılacak adımları `done` ile onaylayın.
+6. **Kontrol:** RFC tabloları öncesiyle karşılaştırılır; fark varsa adım `failed` olur: `diff 1 rfc_tablolari` ile inceleyin, düzeltip `retry 1 rfc_tablolari check` ve `advance 1`.
+7. Durum **Tamamlandı** olduğunda `status 1` ile son durumu kaydedin.
+
+Bir adım başarısız olursa akış durur; sebebi giderip `retry`, gerekirse gerekçeyle `skip` kullanın. `advance` kaldığı yerden devam eder; yarıda kesilen adım "yarıda kesildi" mesajıyla `failed` olur ve `retry` ile yeniden denenir.

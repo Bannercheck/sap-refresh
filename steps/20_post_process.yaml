@@ -1,0 +1,55 @@
+# Post process: restore sonrası geri yükleme ve elle yapılacak işler.
+# secstore_temizlik, rfc_import'tan önce gelmelidir.
+steps:
+  - id: secstore_temizlik
+    title: SECSTORE temizliği
+    type: manual
+    phases: [post]
+    params:
+      instructions: SECSTORE işlem kodunda kaynak sisteme ait kayıtları temizleyin; RFC import'u bundan sonra çalışır.
+
+  # R3trans ile tablo düzeyinde import: Faz 0'da doğrulanacak
+  - id: rfc_import
+    title: RFC tablolarını geri yükle (R3trans)
+    type: import
+    phases: [post]
+    params:
+      name: rfc
+
+  # Faz 0'da doğrulanacak: STRUSTSSO2 tablolarının R3trans ile geri yüklenmesi.
+  - id: strustsso2_import
+    title: STRUSTSSO2 tablolarını geri yükle (R3trans)
+    type: import
+    phases: [post]
+    enabled: false
+    params:
+      name: strustsso2
+
+  - id: saml2_import
+    title: SAML2 geri yükleme
+    type: manual
+    phases: [post]
+    params:
+      instructions: SAML2 işlem kodunda Ön hazırlık'ta dışa alınan konfigürasyonu ve metadata'yı içe alın.
+
+  - id: sda_baglanti
+    title: SDA bağlantısı
+    type: manual
+    phases: [post]
+    params:
+      instructions: SDA bağlantısını (HANA remote source) yeniden tanımlayın ve test edin.
+
+  - id: uconcockpit_kontrol
+    title: UCONCOCKPIT kontrolü
+    type: manual
+    phases: [post]
+    params:
+      instructions: UCONCOCKPIT işlem kodunda ayarları Ön hazırlık kaydıyla karşılaştırıp düzeltin.
+      show: [httpurlloc]
+
+  - id: papm_kontrol
+    title: PAPM kontrolü
+    type: manual
+    phases: [post]
+    params:
+      instructions: PAPM'de kontrolü tekrarlayın ve sonucu Ön hazırlık kaydıyla karşılaştırın.

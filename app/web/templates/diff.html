@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% macro row_table(t) -%}
+<table class="data-table cards">
+  <thead><tr>{% for c in t.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+  <tbody>
+    {% for row in t.rows %}
+    <tr>{% for v in row %}<td data-label="{{ t.columns[loop.index0] }}">{{ v }}</td>{% endfor %}</tr>
+    {% endfor %}
+  </tbody>
+</table>
+{%- endmacro %}
+{% block content %}
+<h1>Fark: {{ step_title }}</h1>
+<p class="back-link"><a class="btn btn-ghost" href="/runs/{{ run.id }}">{{ icon("i-back") }}<span>Çalıştırma {{ run.id }} ({{ run.sid }})</span></a> <code class="step-id">{{ step_id }}</code></p>
+{% if tables is none %}
+{% if not errors %}
+<p class="empty-state panel">Fark kaydı yok. Adımın sonrası henüz çalışmamış olabilir; fark, öncesi ve sonrası okunduktan sonra oluşur.</p>
+{% endif %}
+{% elif not tables %}
+<p class="empty-state panel">Fark kaydında tablo yok.</p>
+{% else %}
+{% for t in tables %}
+<section class="diff-table panel" aria-labelledby="diff-table-{{ loop.index }}">
+  <h2 id="diff-table-{{ loop.index }}">{{ t.name }}</h2>
+  <p class="diff-counts"><span class="count{{ " count-changed" if t.changed_count else "" }}">{{ t.changed_count }} değişen</span><span class="visually-hidden">, </span><span class="count{{ " count-removed" if t.removed.rows else "" }}">{{ t.removed.rows|length }} eksik</span><span class="visually-hidden">, </span><span class="count{{ " count-added" if t.added.rows else "" }}">{{ t.added.rows|length }} yeni</span></p>
+  {% if not (t.changed or t.removed.rows or t.added.rows) %}
+  <p class="empty-state">Fark yok: öncesi ve sonrası aynı.</p>
+  {% endif %}
+  {% if t.changed %}
+  <h3>Değişen</h3>
+  <table class="data-table cards">
+    <thead><tr><th scope="col">Anahtar</th><th scope="col">Kolon</th><th scope="col">Eski değer</th><th scope="col">Yeni değer</th></tr></thead>
+    <tbody>
+      {% for key, col, old, new in t.changed %}
+      <tr>
+        <td data-label="Anahtar">{{ key }}</td>
+        <td data-label="Kolon">{{ col }}</td>
+        <td data-label="Eski değer" class="val-old">{{ old }}</td>
+        <td data-label="Yeni değer" class="val-new">{{ new }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if t.removed.rows %}
+  <h3>Eksik</h3>
+  <p class="table-note">Öncesinde olup sonrasında olmayan satırlar.</p>
+  {{ row_table(t.removed) }}
+  {% endif %}
+  {% if t.added.rows %}
+  <h3>Yeni</h3>
+  <p class="table-note">Sonrasında olup öncesinde olmayan satırlar.</p>
+  {{ row_table(t.added) }}
+  {% endif %}
+</section>
+{% endfor %}
+{% endif %}
+{% endblock %}
