@@ -109,7 +109,8 @@
         {% elif row.message %}<p class="step-message">{{ row.message }}</p>{% endif %}
         <p class="step-meta"><span class="step-times">Başlangıç: {{ when(row.started_at) }} · Bitiş: {{ when(row.finished_at) }}</span>
         {% if row.step_id in diff_steps %}<span class="step-links"><a class="btn btn-ghost btn-small" href="/runs/{{ run.id }}/diff/{{ row.step_id }}">{{ icon("i-diff") }}<span>Fark</span></a></span>{% endif %}</p>
-        {% if row.status == "waiting" or row.status == "failed" or row.status in skippable %}
+        {% set can_skip = row.status in ("failed", "waiting") or (row.status == "pending" and row.phase == current_phase) %}
+        {% if row.status == "waiting" or row.status == "failed" or can_skip %}
         <div class="step-actions">
           {% if row.status == "waiting" %}
           <form class="action-form done-form" method="post" action="{{ base }}/done">
@@ -127,7 +128,7 @@
             <button class="btn btn-primary" type="submit"{{ off }}>{{ icon("i-retry") }}<span>Tekrar dene</span><span class="visually-hidden">: {{ title }}</span></button>
           </form>
           {% endif %}
-          {% if row.status in skippable %}
+          {% if can_skip %}
           {% if running %}
           <button class="btn btn-danger-outline" type="button" disabled>{{ icon("i-skip") }}<span>Atla</span><span class="visually-hidden">: {{ title }}</span></button>
           {% else %}

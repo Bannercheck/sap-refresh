@@ -3,7 +3,7 @@
 import json
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -114,6 +114,57 @@ def test_locked_after_five_failures_same_message(client):
         assert LOGIN_ERROR in login(client, password="yanlis-parola-xx").text
     r = login(client)
     assert r.status_code == 401 and LOGIN_ERROR in r.text
+
+
+def test_locked_account_rejects_right_password_without_session(client, paths):
+    for _ in range(5):
+        login(client, password="yanlis-parola-xx")
+    r = login(client)
+    assert r.status_code == 401 and LOGIN_ERROR in r.text
+    assert "sr_session" not in r.headers.get("set-cookie", "")
+    db = WebDb(paths.data / "web.db")
+    assert db.is_locked(USER, datetime.now(timezone.utc))
+    assert "login" not in [a.action for a in db.audit_rows()]
+
+
+def test_login_deletes_previous_session(paths):
+    first = make_client(paths)
+    assert login(first).status_code == 303
+    old = first.cookies.get("sr_session")
+    second = make_client(paths)
+    csrf = login_form(second)
+    second.cookies.set("sr_session", old)
+    r = second.post("/login", data={"username": USER, "password": PASSWORD, "csrf": csrf},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    new = next(c for c in r.headers.get_list("set-cookie") if c.startswith("sr_session="))
+    assert new.split(";")[0] != f"sr_session={old}"
+    assert WebDb(paths.data / "web.db").get_session(old, datetime.now(timezone.utc)) is None
+    assert first.get("/", follow_redirects=False).status_code == 303
+
+
+class Clock:
+    def __init__(self):
+        self.at = datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.at
+
+
+def test_polling_does_not_keep_session_alive(paths, run_id):
+    clock = Clock()
+    app = create_app(paths, runner_factory=no_factory, secure_cookies=False, now=clock)
+    poller, user = TestClient(app), TestClient(app)
+    for c in (poller, user):
+        assert login(c).status_code == 303
+    hx = {"HX-Request": "true"}
+    clock.at += timedelta(hours=5)
+    assert poller.get(f"/runs/{run_id}/steps", headers=hx).status_code == 200
+    assert user.get(f"/runs/{run_id}").status_code == 200
+    clock.at += timedelta(hours=3)   # girişten 8 saat sonra
+    r = poller.get(f"/runs/{run_id}/steps", headers=hx, follow_redirects=False)
+    assert r.status_code == 401 and r.headers["hx-redirect"] == "/login"
+    assert user.get(f"/runs/{run_id}/steps", headers=hx).status_code == 200
 
 
 def test_login_sets_session_cookie_flags_and_audits(paths):

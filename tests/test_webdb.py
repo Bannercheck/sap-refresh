@@ -1,4 +1,5 @@
 import sqlite3
+import stat
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
@@ -34,6 +35,31 @@ def test_set_password(db):
     assert db.get_password_hash("ayse") == "h2"
     with pytest.raises(KeyError):
         db.set_password("yok", "h")
+
+
+def test_set_password_deletes_user_sessions(db):
+    db.add_user("ayse", "h1")
+    db.add_user("ali", "h2")
+    t1, _ = db.create_session("ayse", T0)
+    t2, _ = db.create_session("ayse", T0)
+    other, csrf = db.create_session("ali", T0)
+    db.set_password("ayse", "h3")
+    assert db.get_session(t1, T0) is None and db.get_session(t2, T0) is None
+    assert db.get_session(other, T0) == ("ali", csrf)
+
+
+def test_db_file_mode_600(tmp_path):
+    path = tmp_path / "yeni" / "web.db"
+    path.parent.mkdir()
+    WebDb(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_get_session_without_touch(db):
+    db.add_user("ayse", "h")
+    token, csrf = db.create_session("ayse", T0)
+    assert db.get_session(token, T0 + timedelta(hours=7), touch=False) == ("ayse", csrf)
+    assert db.get_session(token, T0 + timedelta(hours=8), touch=False) is None
 
 
 def test_lockout_after_five_failures(db):

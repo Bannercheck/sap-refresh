@@ -66,7 +66,9 @@ ACTION_NAMES = {
     "skip": "Atlandı",
 }
 ADVANCEABLE = ("PRE", "POST", "CHECK")
-SKIPPABLE = ("failed", "waiting", "pending")
+# Geçerli faz: yalnızca bu fazdaki bekleyen (pending) adım atlanabilir. WAIT_RESTORE ve
+# DONE'da geçerli faz yok. failed/waiting adımlar her durumda atlanabilir.
+CURRENT_PHASE = {"PRE": "pre", "POST": "post", "CHECK": "check"}
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
 _AUDIT_LIMIT = 10_000
 _HERE = Path(__file__).resolve().parent
@@ -91,7 +93,7 @@ templates.env.filters["fmt_time"] = _fmt_time
 templates.env.globals.update(state_names=STATE_NAMES, phase_names=PHASE_NAMES,
                              step_status_names=STEP_STATUS_NAMES, run_states=RUN_STATES,
                              action_names=ACTION_NAMES, advanceable=ADVANCEABLE,
-                             skippable=SKIPPABLE, locked_message=LOCKED)
+                             locked_message=LOCKED)
 
 
 class LoginRequired(Exception):
@@ -129,16 +131,26 @@ def _same(a: str | None, b: str | None) -> bool:
     return bool(a) and bool(b) and hmac.compare_digest(a.encode(), b.encode())
 
 
-def _session(request: Request) -> tuple[str, str] | None:
+def _session(request: Request, touch: bool = True) -> tuple[str, str] | None:
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
         return None
     st = request.app.state
-    return st.webdb.get_session(token, st.now())
+    return st.webdb.get_session(token, st.now(), touch=touch)
 
 
 def require_user(request: Request) -> str:
     session = _session(request)
+    if session is None:
+        raise LoginRequired()
+    request.state.user, request.state.csrf = session
+    return session[0]
+
+
+def require_user_polling(request: Request) -> str:
+    """HTMX yoklaması (HX-Request) oturumun son kullanım zamanını güncellemez: açık kalan
+    sekme oturumu SESSION_IDLE sonunda düşer."""
+    session = _session(request, touch=not request.headers.get("HX-Request"))
     if session is None:
         raise LoginRequired()
     request.state.user, request.state.csrf = session
@@ -225,6 +237,7 @@ def _run_context(request: Request, run_id: int) -> dict:
     return {
         "run": run,
         "running": running,
+        "current_phase": CURRENT_PHASE.get(run.state),
         # Çalışırken eski hata gösterilmez: yeni deneme sürüyor.
         "advance_error": None if running else _advance_error(st.webdb, run.id),
         "manual": {(r.step_id, r.phase): _manual_info(st.paths, run.id, by_id[r.step_id], titles)
@@ -343,6 +356,9 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         db: WebDb = app.state.webdb
         if not authenticate(db, username, password, app.state.now()):
             return login_page(request, 401, [LOGIN_ERROR], username)
+        old = request.cookies.get(SESSION_COOKIE)
+        if old:
+            db.delete_session(old)
         token, _ = db.create_session(username, app.state.now())
         db.audit(username, "login")
         response = RedirectResponse("/", status_code=303)
@@ -399,7 +415,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         return _render(request, "run.html", ctx)
 
     @app.get("/runs/{run_id}/steps")
-    def run_steps(request: Request, run_id: int, user: str = Depends(require_user)):
+    def run_steps(request: Request, run_id: int, user: str = Depends(require_user_polling)):
         # oob: yoklama yanıtı hata bandı bölgesini (#run-alerts) de günceller.
         return _render(request, "_steps.html", {**_run_context(request, run_id), "oob": True})
 
@@ -536,6 +552,10 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         reason = reason.strip()
         if not reason:
             flash(request, f"{step}: atlamak için gerekçe yazın")
+            return back(run.id)
+        row = next((r for r in app.state.store.steps(run.id, phase) if r.step_id == step), None)
+        if row and row.status == "pending" and phase != CURRENT_PHASE.get(run.state):
+            flash(request, f"{step}: sırası gelmemiş adım atlanamaz")
             return back(run.id)
         return engine_action(request, run, user, "skip", f"{step} ({phase}): {reason}",
                              lambda e: e.skip(run.id, step, phase, reason))

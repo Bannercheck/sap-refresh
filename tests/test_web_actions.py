@@ -275,6 +275,46 @@ def test_skip_with_reason(auth, paths, db, run_id):  # noqa: F811
     assert "bu sistemde yok" in actions(db, run_id)[-1][2]
 
 
+def test_skip_pending_in_future_phase_rejected(auth, paths, db, run_id):  # noqa: F811
+    post(auth, f"/runs/{run_id}/steps/uconcockpit_kontrol/post/skip", reason="erken")
+    assert step(paths, run_id, "uconcockpit_kontrol", "post").status == "pending"
+    assert "sırası gelmemiş" in alert(auth.get(f"/runs/{run_id}").text)
+    assert "skip" not in [a for _, a, _ in actions(db, run_id)]
+
+
+def test_skip_pending_in_wait_restore_rejected(auth, paths, db, run_id):  # noqa: F811
+    open_store(paths).set_run_state(run_id, "WAIT_RESTORE")
+    post(auth, f"/runs/{run_id}/steps/uconcockpit_kontrol/post/skip", reason="erken")
+    assert step(paths, run_id, "uconcockpit_kontrol", "post").status == "pending"
+    assert "sırası gelmemiş" in alert(auth.get(f"/runs/{run_id}").text)
+    assert "skip" not in [a for _, a, _ in actions(db, run_id)]
+
+
+def test_skip_pending_in_current_phase_still_works(auth, paths, db, run_id):  # noqa: F811
+    open_store(paths).set_run_state(run_id, "POST")
+    post(auth, f"/runs/{run_id}/steps/uconcockpit_kontrol/post/skip", reason="yok")
+    assert step(paths, run_id, "uconcockpit_kontrol", "post").status == "skipped"
+    assert actions(db, run_id)[-1][:2] == (USER, "skip")
+
+
+def test_skip_failed_step_outside_current_phase_still_works(auth, paths, run_id):  # noqa: F811
+    store = open_store(paths)
+    store.set_step(run_id, "versiyonlar", "pre", "failed", "hata")
+    store.set_run_state(run_id, "WAIT_RESTORE")
+    assert f"/runs/{run_id}/steps/versiyonlar/pre/skip" in auth.get(f"/runs/{run_id}").text
+    post(auth, f"/runs/{run_id}/steps/versiyonlar/pre/skip", reason="gerek yok")
+    assert step(paths, run_id, "versiyonlar", "pre").status == "skipped"
+
+
+def test_no_skip_form_for_future_phases(auth, paths, run_id):  # noqa: F811
+    page = auth.get(f"/runs/{run_id}").text
+    assert f"/runs/{run_id}/steps/versiyonlar/pre/skip" in page
+    assert not re.search(rf"/runs/{run_id}/steps/[a-z0-9_]+/(post|check)/skip", page)
+    open_store(paths).set_run_state(run_id, "WAIT_RESTORE")
+    page = auth.get(f"/runs/{run_id}").text
+    assert not re.search(rf"/runs/{run_id}/steps/[a-z0-9_]+/(pre|post|check)/skip", page)
+
+
 def test_done_on_non_waiting_step(auth, paths, run_id):  # noqa: F811
     post(auth, f"/runs/{run_id}/steps/versiyonlar/pre/done", note="")
     assert step(paths, run_id, "versiyonlar", "pre").status == "pending"

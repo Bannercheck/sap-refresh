@@ -4,7 +4,9 @@
 //   (a) yatay kaydırma yok: document.documentElement.scrollWidth <= innerWidth
 //   (b) görünür her a, button, input, select, textarea, summary en az 44x44 px
 //   (c) görünür metin kontrastı >= 4.5 (büyük metinde 3); yarı saydam arka planlar atalarla
-//       birleştirilir, renk geçişlerinde en kötü durak alınır
+//       birleştirilir, renk geçişlerinde en kötü durak alınır; içerikli ::before/::after
+//       sahte öğeleri de kendi zeminleriyle ölçülür
+// Kapalı <details> öğesi olan sayfalar, hepsi açılarak ikinci kez denetlenir (<sayfa>-details).
 //   (d) sayfada emoji yok
 // İhlal varsa 1 ile çıkar. Ekran görüntüleri: <out>/<sayfa>-<genişlik>-<tema>.png (2x).
 //
@@ -160,28 +162,49 @@ function audit() {
     }
     return { set, opacity };
   };
-  for (const el of document.querySelectorAll("body *")) {
-    if (["SCRIPT", "STYLE", "SVG", "svg", "use", "TITLE"].includes(el.tagName)) continue;
-    const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-    const isField = ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName) && el.type !== "hidden";
-    if (!own && !isField) continue;
-    if (!visible(el)) continue;
-    const cs = getComputedStyle(el);
+  // Sahte öğe (::before/::after) kendi zeminini ve opaklığını öğenin zinciri üstüne ekler.
+  const layer = (base, cs) => {
+    let set = base.set;
+    const bg = parse(cs.backgroundColor);
+    if (bg && bg.a > 0) set = set.map((c) => over(bg, c));
+    const stops = gradientStops(cs.backgroundImage);
+    if (stops.length) set = set.flatMap((c) => stops.map((st) => over(st, c)));
+    return { set, opacity: base.opacity * parseFloat(cs.opacity) };
+  };
+  const measure = (cs, bgs, label) => {
     const size = parseFloat(cs.fontSize);
     const bold = parseInt(cs.fontWeight, 10) >= 700;
     const large = size >= 24 || (size >= 18.66 && bold);
     const need = large ? 3 : 4.5;
-    const { set, opacity } = backgrounds(el);
     let fg = parse(cs.color);
-    fg = { ...fg, a: fg.a * opacity };
+    fg = { ...fg, a: fg.a * bgs.opacity };
     let worst = Infinity, worstBg = null;
-    for (const bg of set) {
+    for (const bg of bgs.set) {
       const r = ratio(over(fg, bg), bg);
       if (r < worst) { worst = r; worstBg = bg; }
     }
     if (worst < need) {
       const hex = (c) => "#" + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-      out.push(`kontrast ${worst.toFixed(2)} < ${need} (${hex(over(fg, worstBg))} / ${hex(worstBg)}): ${describe(el)}`);
+      out.push(`kontrast ${worst.toFixed(2)} < ${need} (${hex(over(fg, worstBg))} / ${hex(worstBg)}): ${label}`);
+    }
+  };
+  for (const el of document.querySelectorAll("body *")) {
+    if (["SCRIPT", "STYLE", "SVG", "svg", "use", "TITLE"].includes(el.tagName)) continue;
+    if (!visible(el)) continue;
+    const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    const isField = ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName) && el.type !== "hidden";
+    let base = null;
+    if (own || isField) {
+      base = backgrounds(el);
+      measure(getComputedStyle(el), base, describe(el));
+    }
+    for (const pseudo of ["::before", "::after"]) {
+      const pcs = getComputedStyle(el, pseudo);
+      const content = pcs.content;
+      if (!content || content === "none" || content === "normal" || content === '""' ||
+          content === "''" || pcs.display === "none" || pcs.visibility === "hidden") continue;
+      base = base || backgrounds(el);
+      measure(pcs, layer(base, pcs), `${describe(el)} ${pseudo} ${content.slice(0, 30)}`);
     }
   }
 
@@ -217,6 +240,7 @@ async function main() {
       ["run-failed", `/runs/${r.failed}`],
       ["run-restore", `/runs/${r.restore}`],
       ["run-done", `/runs/${r.done}`],
+      ["run-running", `/runs/${r.running}`],
       ["diff", `/runs/${r.failed}/diff/rfc_tablolari`],
       ["report", `/runs/${r.done}/report`],
       ["audit", `/runs/${r.done}/audit`],
@@ -250,7 +274,15 @@ async function main() {
         await page.fill("#username", demo.user);
         await page.fill("#password", demo.password);
         await Promise.all([page.waitForURL(`${base}/`), page.click("button[type=submit]")]);
-        for (const [name, url] of pages) await check(name, url);
+        for (const [name, url] of pages) {
+          await check(name, url);
+          const opened = await page.evaluate(() => {
+            const closed = [...document.querySelectorAll("details:not([open])")];
+            for (const d of closed) d.open = true;
+            return closed.length;
+          });
+          if (opened) await check(`${name}-details`);
+        }
         await ctx.close();
       }
     }

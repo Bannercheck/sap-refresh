@@ -5,6 +5,7 @@ Oturum belirtecinin ham hali saklanmaz, yalnızca sha256 özeti.
 """
 
 import hashlib
+import os
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
@@ -69,6 +70,8 @@ def _token_hash(token: str) -> str:
 class WebDb:
     def __init__(self, path: Path):
         self.path = Path(path)
+        # Oturum özetleri ve parola özetleri: dosya yalnızca sahibine açık (600).
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
         with self._tx() as c:
             c.executescript(_SCHEMA)
 
@@ -89,9 +92,11 @@ class WebDb:
             raise ValueError(f"Kullanıcı zaten var: {name}") from None
 
     def set_password(self, name: str, password_hash: str) -> None:
+        """Parolayı değiştirir ve kullanıcının açık oturumlarını siler."""
         with self._tx() as c:
             cur = c.execute("UPDATE users SET password_hash = ? WHERE name = ?",
                             (password_hash, name))
+            c.execute("DELETE FROM sessions WHERE user = ?", (name,))
         if cur.rowcount == 0:
             raise KeyError(name)
 
@@ -137,9 +142,10 @@ class WebDb:
                       " VALUES (?, ?, ?, ?)", (_token_hash(token), name, csrf, _iso(now)))
         return token, csrf
 
-    def get_session(self, token: str, now: datetime) -> tuple[str, str] | None:
-        """(kullanıcı, csrf); SESSION_IDLE hareketsizlikte silinir ve None. Erişim son
-        kullanım zamanını günceller."""
+    def get_session(self, token: str, now: datetime,
+                    touch: bool = True) -> tuple[str, str] | None:
+        """(kullanıcı, csrf); SESSION_IDLE hareketsizlikte silinir ve None. `touch` ise
+        erişim son kullanım zamanını günceller (otomatik yoklama oturumu canlı tutmaz)."""
         key, at = _token_hash(token), _iso(now)
         with self._tx() as c:
             row = c.execute("SELECT user, csrf, last_seen FROM sessions WHERE token_hash = ?",
@@ -150,7 +156,8 @@ class WebDb:
             if datetime.fromisoformat(at) - datetime.fromisoformat(last_seen) >= SESSION_IDLE:
                 c.execute("DELETE FROM sessions WHERE token_hash = ?", (key,))
                 return None
-            c.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (at, key))
+            if touch:
+                c.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (at, key))
         return user, csrf
 
     def delete_session(self, token: str) -> None:

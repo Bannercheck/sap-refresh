@@ -134,7 +134,10 @@
 
 /* ---------- Temel ---------- */
 *, *::before, *::after { box-sizing: border-box; }
-html { font-family: var(--font); line-height: 1.5; -webkit-text-size-adjust: 100%; }
+html {
+  font-family: var(--font); line-height: 1.5; -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 4.5rem;   /* yapışkan üst çubuk odaklanan öğeyi örtmesin */
+}
 body {
   margin: 0;
   min-height: 100vh;
@@ -356,7 +359,8 @@ input:disabled { background: var(--disabled-bg); color: var(--disabled-fg); }
   background: var(--primary); color: var(--on-primary); font-weight: 700;
   box-shadow: 0 8px 20px rgba(29, 78, 216, .3);
 }
-.phase-current::before { border: 0; background: rgba(255, 255, 255, .22); color: var(--on-primary); }
+/* Opak rozet: yarı saydam beyaz zemin üstünde beyaz rakam AA altında kalıyordu. */
+.phase-current::before { border: 0; background: var(--on-primary); color: var(--primary); }
 
 /* ---------- "Şimdi ne gerekiyor" paneli ---------- */
 .run-actions {

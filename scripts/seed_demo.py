@@ -6,7 +6,7 @@ Gerçek sistem gerekmez: komutlara sabit çıktı veren `FakeRunner` kullanılı
     python3 scripts/seed_demo.py --data <dizin>               # yalnızca veri üret
     python3 scripts/seed_demo.py --data <dizin> --port 8765   # üret ve 127.0.0.1'de sun
 
-Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ...}}.
+Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}}.
 """
 
 import argparse
@@ -148,6 +148,14 @@ def seed(data_dir: Path) -> dict:
                 demo.db.audit(USER, "done", run_id, f"{r.step_id} ({r.phase}): yapıldı")
     runs["waiting"] = run_id
 
+    # Çalışan: Ön hazırlıkta bir adım "çalışıyor" (yalnızca Store ile; motor ve worker yok).
+    # Sunum kipinde bu çalıştırma arka planda çalışıyor sayılır (bkz. main), böylece
+    # .spin ve devre dışı düğmeler de ölçülür.
+    run_id, _ = demo.start({})
+    demo.store.set_step(run_id, "sistem_ayakta", "pre", "ok", "GetProcessList tamam")
+    demo.store.set_step(run_id, "versiyonlar", "pre", "running")
+    runs["running"] = run_id
+
     return {"user": USER, "password": password, "runs": runs, "paths": paths}
 
 
@@ -166,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
 
         app = create_app(paths, runner_factory=lambda system: make_runner({"restored": True}),
                          secure_cookies=False)
+        # İş parçacığı başlatmadan "çalışıyor" görünümü: yalnızca demo çalıştırması için.
+        worker, running_id = app.state.worker, result["runs"]["running"]
+        real_is_running = worker.is_running
+        worker.is_running = lambda rid: rid == running_id or real_is_running(rid)
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
