@@ -24,15 +24,17 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
+from app import catalog_local as cl
 from app.connect import UNREADABLE, ConnectError, Connector, hana_input_errors
-from app.engine.catalog import ID_RE, PHASES
+from app.engine.catalog import ID_RE, PHASES, CatalogError, check_dependencies, load_catalog
 from app.engine.engine import LOCKED, Engine, EngineError
 from app.engine.inventory import System
 from app.engine.runner import Runner, SSHRunner
 from app.engine.store import RUN_STATES, RunRow, Store
-from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, build_engine,
-                         list_sids, load_catalog_safe, load_system_for, open_store, read_diff,
-                         read_pre, with_known_hosts)
+from app.service import (STATE_NAMES, CatalogLocked, NoConnection, Paths, ServiceError,
+                         build_engine, edit_local_catalog, list_sids, load_catalog_safe,
+                         load_system_for, open_runs_all, open_store, read_diff, read_pre,
+                         with_known_hosts)
 from app.steps import HANDLERS
 from app.systems import (EDITABLE_WHILE_OPEN, FIELD_LABELS, FORM_FIELDS, SystemFormError,
                          add_system, clean_form, form_from_system, open_runs, update_system)
@@ -84,6 +86,12 @@ ACTION_NAMES = {
     "hdb_key_install_error": "HANA anahtarı kurulum hatası",
     "connection_test": "Bağlantı sınandı",
     "connection_test_error": "Bağlantı sınaması hatası",
+    "catalog_disable": "Katalog: adım kapatıldı",
+    "catalog_enable": "Katalog: adım açıldı",
+    "catalog_add": "Katalog: elle adım eklendi",
+    "catalog_edit": "Katalog: yerel adım düzenlendi",
+    "catalog_delete": "Katalog: yerel adım silindi",
+    "catalog_clear": "Katalog: artık olmayan kayıtlar temizlendi",
 }
 CONNECT_LIMIT = 10  # kullanıcı başına, CONNECT_WINDOW içinde en çok bağlantı işlemi
 CONNECT_WINDOW = timedelta(minutes=1)
@@ -363,6 +371,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.worker = Worker(paths, runner_factory, app.state.webdb)
     app.state.flash = FlashStore()
     app.state.notice = FlashStore()  # tek kullanımlık başarı bandı
+    app.state.caution = FlashStore()  # tek kullanımlık uyarı bandı
     app.state.limiter = RateLimiter(CONNECT_LIMIT, CONNECT_WINDOW)
 
     @app.middleware("http")
@@ -736,6 +745,169 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                 f"onaylayın; eski sunucudaki ({system.host}) authorized_keys satırı elle "
                 "silinmeli."))
         return RedirectResponse(f"/systems/{new.sid}", status_code=303)
+
+    # --- katalog ---
+
+    def catalog_state(exclude: str | None = None) -> dict:
+        """Katalog ekranının verisi: sürüm + yerel katman, kilit, açılamama nedenleri."""
+        errors: list[str] = []
+        try:
+            base = load_catalog(Path(paths.catalog))
+        except CatalogError as exc:
+            base = []
+            errors.append(f"Sürüm kataloğu yüklenemedi: {exc}")
+        try:
+            local = cl.read_local(paths.local_catalog)
+        except CatalogError as exc:
+            local = cl.EMPTY
+            errors.append(str(exc))
+        merged = cl.merge(base, local)
+        try:
+            check_dependencies(merged.steps)
+        except CatalogError as exc:
+            errors.append(f"Birleşik katalog geçersiz: {exc}")
+        rows = [{"step": s, "source": merged.sources[s.id],
+                 "block": None if s.enabled else cl.enable_block(s, merged.sources[s.id])}
+                for s in merged.steps]
+        return {
+            "groups": [(ph, [r for r in rows if ph in r["step"].phases]) for ph in PHASES],
+            "after_options": [(ph, [s for s in merged.steps if s.enabled and ph in s.phases
+                                    and s.id != exclude]) for ph in PHASES],
+            "stale": merged.stale, "local": local, "lock_runs": open_runs_all(paths),
+            "type_names": cl.TYPE_NAMES, "source_names": cl.SOURCE_NAMES,
+            "catalog_phases": PHASES,
+            "catalog_errors": errors}
+
+    def catalog_page(request: Request, *, values: dict | None = None, errors: dict | None = None,
+                     problems: list[str] | None = None, status_code: int = 200) -> Response:
+        ctx = catalog_state()
+        key = _flash_key(request)
+        ctx.update(title="Katalog",
+                   values=values or {"title": "", "phase": "post", "after": "",
+                                     "instructions": ""},
+                   field_errors=errors or {}, notices=app.state.notice.pop(key),
+                   warnings=app.state.caution.pop(key),
+                   errors=ctx["catalog_errors"] + (problems or [])
+                   + (["Eklenmedi: işaretli alanları düzeltin"] if errors else []))
+        return _render(request, "catalog.html", ctx, status_code=status_code)
+
+    def local_step_page(request: Request, step: cl.LocalStep, *, values: dict | None = None,
+                        errors: dict | None = None, problems: list[str] | None = None,
+                        status_code: int = 200) -> Response:
+        ctx = catalog_state(exclude=step.id)
+        ctx.update(title=f"Yerel adım: {step.title}", step=step,
+                   values=values or {"title": step.title, "phase": step.phase,
+                                     "after": step.after or "",
+                                     "instructions": step.instructions},
+                   field_errors=errors or {},
+                   errors=ctx["catalog_errors"] + (problems or [])
+                   + (["Kaydedilmedi: işaretli alanları düzeltin"] if errors else []))
+        return _render(request, "catalog_step.html", ctx, status_code=status_code)
+
+    def catalog_done(request: Request, user: str, action: str, detail: str, notice: str,
+                     warnings: list[str] = ()) -> RedirectResponse:
+        app.state.webdb.audit(user, action, None, detail)
+        app.state.notice.add(_flash_key(request), notice)
+        for w in warnings:
+            app.state.caution.add(_flash_key(request), w)
+        return RedirectResponse("/catalog", status_code=303)
+
+    def existing_local(step_id: str) -> cl.LocalStep:
+        try:
+            if not ID_RE.fullmatch(step_id):
+                raise LookupError(step_id)
+            return cl.local_step(cl.read_local(paths.local_catalog), step_id)
+        except (LookupError, CatalogError):
+            raise HTTPException(404, f"Yerel adım bulunamadı: {step_id}") from None
+
+    def catalog_values(form) -> dict:
+        return cl.clean_form({k: v for k, v in form.items() if isinstance(v, str)})
+
+    @app.get("/catalog")
+    def catalog(request: Request, user: str = Depends(require_user)):
+        return catalog_page(request)
+
+    @app.post("/catalog/steps/{step_id}/{action}")
+    def catalog_toggle(request: Request, step_id: str, action: str,
+                       user: str = Depends(require_csrf)):
+        if action not in ("enable", "disable") or not ID_RE.fullmatch(step_id):
+            raise HTTPException(404, f"Adım bulunamadı: {step_id}")
+        on = action == "enable"
+        try:
+            warnings = edit_local_catalog(paths, lambda b, d: cl.set_enabled(b, d, step_id, on))
+        except LookupError:
+            raise HTTPException(404, f"Adım bulunamadı: {step_id}") from None
+        except CatalogLocked as exc:
+            return catalog_page(request, problems=[str(exc)], status_code=409)
+        except (cl.CatalogEditError, CatalogError) as exc:
+            return catalog_page(request, problems=[str(exc)], status_code=422)
+        return catalog_done(request, user, f"catalog_{action}", step_id,
+                            f"{'Açıldı' if on else 'Kapatıldı'}: {step_id}", warnings)
+
+    @app.post("/catalog/local")
+    async def catalog_add(request: Request, user: str = Depends(require_csrf)):
+        values = catalog_values(await request.form())
+        try:
+            step = edit_local_catalog(paths, lambda b, d: cl.add_step(b, d, values))
+        except CatalogLocked as exc:
+            return catalog_page(request, values=values, problems=[str(exc)], status_code=409)
+        except cl.CatalogFormError as exc:
+            return catalog_page(request, values=values, errors=exc.errors, status_code=422)
+        except CatalogError as exc:
+            return catalog_page(request, values=values, problems=[str(exc)], status_code=422)
+        return catalog_done(request, user, "catalog_add", step.id, f"Elle adım eklendi: {step.id}")
+
+    @app.get("/catalog/local/{step_id}")
+    def catalog_local_page(request: Request, step_id: str, user: str = Depends(require_user)):
+        return local_step_page(request, existing_local(step_id))
+
+    @app.post("/catalog/local/{step_id}")
+    async def catalog_edit(request: Request, step_id: str, user: str = Depends(require_csrf)):
+        step = existing_local(step_id)
+        values = catalog_values(await request.form())
+
+        def change(base, data):
+            return cl.update_step(base, data, step.id, values), None
+        try:
+            edit_local_catalog(paths, change)
+        except LookupError:
+            raise HTTPException(404, f"Yerel adım bulunamadı: {step_id}") from None
+        except CatalogLocked as exc:
+            return local_step_page(request, step, values=values, problems=[str(exc)],
+                                   status_code=409)
+        except cl.CatalogFormError as exc:
+            return local_step_page(request, step, values=values, errors=exc.errors,
+                                   status_code=422)
+        except CatalogError as exc:
+            return local_step_page(request, step, values=values, problems=[str(exc)],
+                                   status_code=422)
+        return catalog_done(request, user, "catalog_edit", step.id, f"Kaydedildi: {step.id}")
+
+    @app.post("/catalog/local/{step_id}/delete")
+    def catalog_delete(request: Request, step_id: str, user: str = Depends(require_csrf)):
+        step = existing_local(step_id)
+        try:
+            edit_local_catalog(paths, lambda b, d: (cl.delete_step(d, step.id), None))
+        except LookupError:
+            raise HTTPException(404, f"Yerel adım bulunamadı: {step_id}") from None
+        except CatalogLocked as exc:
+            return local_step_page(request, step, problems=[str(exc)], status_code=409)
+        except CatalogError as exc:
+            return local_step_page(request, step, problems=[str(exc)], status_code=422)
+        return catalog_done(request, user, "catalog_delete", step.id, f"Silindi: {step.id}")
+
+    @app.post("/catalog/stale/clear")
+    def catalog_clear(request: Request, user: str = Depends(require_csrf)):
+        def change(base, data):
+            return cl.clear_stale(base, data), [x.id for x in cl.merge(base, data).stale]
+        try:
+            ids = edit_local_catalog(paths, change)
+        except CatalogLocked as exc:
+            return catalog_page(request, problems=[str(exc)], status_code=409)
+        except CatalogError as exc:
+            return catalog_page(request, problems=[str(exc)], status_code=422)
+        return catalog_done(request, user, "catalog_clear", ", ".join(ids) or "-",
+                            f"Temizlendi: {', '.join(ids) or 'kayıt yok'}")
 
     # --- bağlantı kurulumu ---
 

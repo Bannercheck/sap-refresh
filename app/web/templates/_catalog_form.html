@@ -1,0 +1,43 @@
+{% from "_macros.html" import icon, field %}
+{% macro error_attr(name) -%}
+{%- if field_errors.get(name) %} aria-invalid="true" aria-describedby="f-{{ name }}-error"{% else %} aria-describedby="f-{{ name }}-hint"{% endif -%}
+{%- endmacro %}
+{% macro error_text(name) -%}
+{%- if field_errors.get(name) %}
+  <span class="field-error" id="f-{{ name }}-error">{{ icon("st-failed") }}<span>{{ field_errors[name] }}</span></span>
+{%- endif %}
+{%- endmacro %}
+<form class="catalog-form" method="post" action="{{ form_action }}" novalidate>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="form-grid">
+    {{ field("title", "Başlık", values.title, field_errors.get("title"), "3–80 karakter; adım id'si başlıktan üretilir", attrs='autocomplete="off" maxlength="80"') }}
+    <p class="field">
+      <label for="f-phase">Aşama</label>
+      <span class="field-hint" id="f-phase-hint">Yerel adım tek aşamada, elle yapılır</span>
+      <select id="f-phase" name="phase"{{ error_attr("phase") }}>
+        {% for ph in catalog_phases %}<option value="{{ ph }}"{% if values.phase == ph %} selected{% endif %}>{{ phase_names[ph] }}</option>{% endfor %}
+      </select>
+      {{ error_text("phase") }}
+    </p>
+    <p class="field field-wide">
+      <label for="f-after">Şu adımdan sonra</label>
+      <span class="field-hint" id="f-after-hint">Seçilen aşamadaki açık bir adım; boş bırakılırsa aşamanın sonuna eklenir. Hedef adım sonradan kapatılır ya da silinirse yerel adım aşamanın sonuna düşer.</span>
+      <select id="f-after" name="after"{{ error_attr("after") }}>
+        <option value="">Aşamanın sonuna</option>
+        {% for ph, options in after_options %}
+        <optgroup label="{{ phase_names[ph] }}">
+          {% for s in options %}<option value="{{ s.id }}"{% if values.after == s.id and values.phase == ph %} selected{% endif %}>{{ s.title }} ({{ s.id }})</option>{% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+      {{ error_text("after") }}
+    </p>
+    <p class="field field-wide">
+      <label for="f-instructions">Talimat</label>
+      <span class="field-hint" id="f-instructions-hint">1–2000 karakter; çalıştırmada adım onay bekler ve bu talimat gösterilir</span>
+      <textarea id="f-instructions" name="instructions" rows="4" maxlength="2000"{{ error_attr("instructions") }}>{{ values.instructions }}</textarea>
+      {{ error_text("instructions") }}
+    </p>
+  </div>
+  <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon(submit_icon) }}<span>{{ submit_label }}</span></button></p>
+</form>

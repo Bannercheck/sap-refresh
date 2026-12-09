@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, notices as show_notices %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
+{% block content %}
+<h1>Katalog</h1>
+<p>Sürümle gelen adımlar (<code>steps/</code>) ve bu kuruluma özgü değişiklikler. Yerel değişiklikler veri dizinindeki <code>katalog_yerel.yaml</code> dosyasındadır; sürüm güncellemesinde korunur.</p>
+{% include "_catalog_lock.html" %}
+
+{% if stale %}
+<section class="panel catalog-stale" aria-labelledby="stale-heading">
+  <h2 id="stale-heading">Uygulanmayan yerel kayıtlar</h2>
+  <p>Bu kayıtlar sürümde artık karşılığı olmadığı ya da uygulanamadığı için yok sayılıyor.</p>
+  <ul class="stale-list">
+    {% for x in stale %}
+    <li><code class="step-id">{{ x.id }}</code> <span>({{ {"disabled": "kapatılan", "enabled": "açılan", "step": "yerel adım"}[x.kind] }}): {{ x.reason }}</span></li>
+    {% endfor %}
+  </ul>
+  {% if not lock_runs %}
+  <form class="action-form" method="post" action="/catalog/stale/clear">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn" type="submit">{{ icon("i-retry") }}<span>Temizle</span></button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+{% for ph, rows in groups %}
+<section class="panel table-panel catalog-phase" aria-labelledby="cat-{{ ph }}">
+  <h2 id="cat-{{ ph }}">{{ phase_names[ph] }}</h2>
+  {% if rows %}
+  <table class="data-table cards catalog-table">
+    <thead>
+      <tr><th scope="col">Adım</th><th scope="col">Tür</th><th scope="col">Durum</th><th scope="col">Kaynak</th><th scope="col">İşlem</th></tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      {% set s = r.step %}
+      <tr{% if not s.enabled %} class="row-off"{% endif %}>
+        <th scope="row" data-label="Adım"><span><span class="step-title">{{ s.title }}</span> <code class="step-id">{{ s.id }}</code></span></th>
+        <td data-label="Tür">{{ type_names.get(s.type, s.type) }}</td>
+        <td data-label="Durum">{% if s.enabled %}<span class="badge badge-ok">{{ icon("st-ok") }}<span>Açık</span></span>{% else %}<span class="badge badge-skipped">{{ icon("st-skipped") }}<span>Kapalı</span></span>{% endif %}</td>
+        <td data-label="Kaynak">{{ source_names[r.source] }}</td>
+        <td data-label="İşlem"><div class="catalog-actions">
+          {% if lock_runs %}
+          <span class="table-note">Salt okunur</span>
+          {% elif r.block %}
+          <span class="table-note">{{ r.block }}</span>
+          {% else %}
+          <form class="action-form" method="post" action="/catalog/steps/{{ s.id }}/{{ 'disable' if s.enabled else 'enable' }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="btn btn-small" type="submit">{{ icon("i-skip" if s.enabled else "i-play") }}<span>{{ "Kapat" if s.enabled else "Aç" }}</span><span class="visually-hidden">: {{ s.title }}</span></button>
+          </form>
+          {% endif %}
+          {% if r.source == "local" %}
+          <a class="btn btn-ghost btn-small" href="/catalog/local/{{ s.id }}">{{ icon("i-doc") }}<span>{{ "Görüntüle" if lock_runs else "Düzenle" }}</span><span class="visually-hidden">: {{ s.title }}</span></a>
+          {% endif %}
+        </div></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty-state">Bu aşamada adım yok.</p>
+  {% endif %}
+</section>
+{% endfor %}
+
+{% if not lock_runs %}
+<section class="panel catalog-add" aria-labelledby="add-heading">
+  <h2 id="add-heading">Elle adım ekle</h2>
+  <p class="field-hint">Elle yapılacak (manual) bir adım ekler: çalıştırmada talimat gösterilir ve adım onay bekler.</p>
+  {% with form_action="/catalog/local", submit_label="Ekle", submit_icon="i-plus" %}{% include "_catalog_form.html" %}{% endwith %}
+</section>
+{% endif %}
+{% endblock %}

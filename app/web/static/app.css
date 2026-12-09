@@ -588,3 +588,19 @@ code { overflow-wrap: anywhere; }
 .connect-target .icon { flex: none; color: var(--st-running); margin-top: .125rem; }
 .connect-target code { font-size: 1rem; font-weight: 600; }
 .key-changed { margin-top: .5rem; }
+
+/* ---------- Katalog ---------- */
+select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger-text); border-width: 2px; }
+.catalog-phase, .catalog-add, .catalog-stale, .catalog-delete, .catalog-lock { margin-bottom: 1.25rem; }
+.catalog-form .form-grid input, .catalog-form select, .catalog-form textarea { max-width: none; }
+@media (min-width: 48rem) { .catalog-form .field-wide { grid-column: 1 / -1; } }
+.catalog-form .form-actions { margin-top: .25rem; }
+.catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.catalog-table th[scope="row"] { font-weight: 400; }
+.catalog-table .table-note { font-size: .875rem; }
+.catalog-lock > div { min-width: 0; }
+.catalog-lock p { margin: 0 0 .375rem; }
+.lock-runs, .stale-list { margin: 0 0 .75rem; padding-left: 1.25rem; }
+.lock-runs { margin: 0; }
+.lock-runs a { display: inline-flex; align-items: center; min-height: 44px; }
+.stale-list li { overflow-wrap: anywhere; }

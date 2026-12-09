@@ -1,0 +1,9 @@
+{% from "_macros.html" import icon %}
+{% if lock_runs %}
+<div class="note catalog-lock" id="catalog-lock">{{ icon("i-info") }}<div>
+  <p>Tamamlanmamış çalıştırma var: tüm çalıştırmalar tamamlanana kadar katalog değiştirilemez; ekran salt okunur. Çalışan bir refresh'in adım listesi ortasında değişmesin diye.</p>
+  <ul class="lock-runs">
+    {% for r in lock_runs %}<li><a href="/runs/{{ r.id }}">Çalıştırma {{ r.id }} (<span class="sid">{{ r.sid }}</span>): {{ state_names.get(r.state, r.state) }}</a></li>{% endfor %}
+  </ul>
+</div></div>
+{% endif %}

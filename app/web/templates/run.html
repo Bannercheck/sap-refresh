@@ -15,7 +15,7 @@
 {% if disabled %}
 <section class="disabled-steps panel" aria-labelledby="disabled-heading">
   <h2 id="disabled-heading">Kapalı adımlar</h2>
-  <p>Katalogda kapalı (<code>enabled: false</code>) adımlar çalıştırmaya girmez.</p>
+  <p>Katalogda kapalı adımlar (sürümde <code>enabled: false</code> ya da Katalog ekranında kapatılan) çalıştırmaya girmez.</p>
   <ul class="step-list compact-list">
     {% for s in disabled %}
     <li class="step"><span class="step-title">{{ s.title }}</span> <code class="step-id">{{ s.id }}</code></li>
