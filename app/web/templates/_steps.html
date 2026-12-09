@@ -1,0 +1,159 @@
+{% from "_macros.html" import when, status_badge, icon %}
+{% set current = run_states.index(run.state) if run.state in run_states else -1 %}
+{% set off = " disabled" if running else "" %}
+{% set ns = namespace(failed=[], waiting=[]) %}
+{%- for phase, rows in phases %}{% for row in rows %}
+{%- if row.status == "failed" %}{% set ns.failed = ns.failed + [row] %}{% elif row.status == "waiting" %}{% set ns.waiting = ns.waiting + [row] %}{% endif %}
+{%- endfor %}{% endfor %}
+<section id="steps" class="run-steps" aria-label="Fazlar ve adımlar"{% if run.state != "DONE" or running %} hx-get="/runs/{{ run.id }}/steps" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <ol class="phase-strip panel" aria-label="Çalıştırma durumu">
+    {% for st in run_states %}
+    {% if loop.index0 < current %}
+    <li class="phase phase-done">{{ state_names[st] }}<span class="visually-hidden"> (geçildi)</span>{{ icon("i-check", "icon phase-icon") }}</li>
+    {% elif loop.index0 == current %}
+    <li class="phase phase-current" aria-current="step">{{ state_names[st] }}</li>
+    {% else %}
+    <li class="phase phase-upcoming">{{ state_names[st] }}</li>
+    {% endif %}
+    {% endfor %}
+  </ol>
+  <div class="run-actions panel{% if running %} needs-running{% elif ns.failed %} needs-failed{% elif ns.waiting %} needs-waiting{% elif run.state == 'WAIT_RESTORE' %} needs-restore{% elif run.state == 'DONE' %} needs-done{% endif %}">
+    {% if running %}
+    <p class="running" role="status">{{ icon("st-running", "icon spin") }}<span>Çalışıyor: adımlar arka planda yürütülüyor; sayfa kendiliğinden güncellenir.</span></p>
+    {% elif ns.failed or ns.waiting %}
+    <div class="next-action">
+      {% if ns.failed %}
+      <h2 class="next-title">{{ icon("st-failed") }}<span>Başarısız adım var</span></h2>
+      <p>Sorunu giderip <strong>Tekrar dene</strong>, gerekmiyorsa gerekçe yazarak <strong>Atla</strong>.</p>
+      {% else %}
+      <h2 class="next-title">{{ icon("st-waiting") }}<span>Onayınız bekleniyor</span></h2>
+      <p>Talimatı sistemde uygulayın, sonra adımı <strong>Tamamlandı</strong> olarak işaretleyin.</p>
+      {% endif %}
+      <ul class="next-steps">
+        {% for row in ns.failed + ns.waiting %}
+        <li><a class="btn btn-ghost" href="#step-{{ row.step_id }}-{{ row.phase }}">{{ icon("i-arrow") }}<span>{{ titles.get(row.step_id, row.step_id) }} ({{ phase_names.get(row.phase, row.phase) }})</span></a></li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% elif run.state == "DONE" %}
+    <div class="next-action">
+      <h2 class="next-title">{{ icon("st-ok") }}<span>Çalıştırma tamamlandı</span></h2>
+      <p><a class="btn btn-ghost" href="/runs/{{ run.id }}/report">{{ icon("i-doc") }}<span>Teslim raporunu aç</span></a></p>
+    </div>
+    {% elif run.state in advanceable %}
+    <div class="next-action">
+      <h2 class="next-title">{{ icon("i-info") }}<span>Sıradaki: {{ state_names[run.state] }}</span></h2>
+      <p>İlerle, bu fazın bekleyen adımlarını sırayla çalıştırır.</p>
+    </div>
+    {% endif %}
+    {% if run.state in advanceable %}
+    <form class="action-form advance-form" method="post" action="/runs/{{ run.id }}/advance">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit"{{ off }}>{{ icon("i-arrow") }}<span>İlerle</span></button>
+    </form>
+    {% elif run.state == "WAIT_RESTORE" %}
+    <section class="restore-confirm" aria-labelledby="restore-heading">
+      <h2 id="restore-heading">{{ icon("i-warn") }}<span>Restore onayı</span></h2>
+      <p>Restore tamamlandıysa onaylayın. Onaydan sonra Post process sisteme yazar: RFC import.</p>
+      <form class="action-form" method="post" action="/runs/{{ run.id }}/confirm-restore">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <p class="field">
+          <label for="sid-confirm">Onaylamak için SID'i yazın: <span class="sid">{{ run.sid }}</span></label>
+          <input id="sid-confirm" name="sid_confirm" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false"{{ off }}>
+        </p>
+        <p class="form-actions"><button class="btn btn-danger" type="submit"{{ off }}>{{ icon("i-warn") }}<span>Restore tamamlandı</span></button></p>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+  {% for phase, rows in phases %}
+  <section class="phase-steps panel" aria-labelledby="phase-{{ phase }}">
+    <h2 id="phase-{{ phase }}">{{ phase_names[phase] }}</h2>
+    {% if rows %}
+    <ol class="step-list">
+      {% for row in rows %}
+      {% set title = titles.get(row.step_id, row.step_id) %}
+      {% set key = row.step_id ~ "-" ~ row.phase %}
+      {% set base = "/runs/" ~ run.id ~ "/steps/" ~ row.step_id ~ "/" ~ row.phase %}
+      {% set m = manual.get((row.step_id, row.phase)) %}
+      <li class="step step-{{ row.status }}" id="step-{{ key }}">
+        <div class="step-head">
+          <span class="step-title">{{ title }}</span>
+          <code class="step-id">{{ row.step_id }}</code>
+          {{ status_badge(row.status) }}
+        </div>
+        {% if m %}
+        <div class="manual">
+          <h3>Talimat</h3>
+          <p class="step-message">{{ m.instructions or row.message }}</p>
+          {% for show in m.shows %}
+          <h4>Ön hazırlık kaydı: {{ show.title }}</h4>
+          {% if show.error %}
+          <p class="flash flash-warning">{{ show.error }}</p>
+          {% elif not show.tables %}
+          <p class="empty-state">Bu adımın ön hazırlık kaydı yok.</p>
+          {% endif %}
+          {% for name, t in show.tables %}
+          <table class="data-table cards">
+            <caption>{{ name }}</caption>
+            <thead><tr>{% for c in t.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+            <tbody>
+              {% for r in t.rows %}
+              <tr>{% for v in r %}<td data-label="{{ t.columns[loop.index0] }}">{{ v }}</td>{% endfor %}</tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% endfor %}
+          {% endfor %}
+        </div>
+        {% elif row.message %}<p class="step-message">{{ row.message }}</p>{% endif %}
+        <p class="step-meta"><span class="step-times">Başlangıç: {{ when(row.started_at) }} · Bitiş: {{ when(row.finished_at) }}</span>
+        {% if row.step_id in diff_steps %}<span class="step-links"><a class="btn btn-ghost btn-small" href="/runs/{{ run.id }}/diff/{{ row.step_id }}">{{ icon("i-diff") }}<span>Fark</span></a></span>{% endif %}</p>
+        {% set can_skip = row.status in ("failed", "waiting") or (row.status == "pending" and row.phase == current_phase) %}
+        {% if row.status == "waiting" or row.status == "failed" or can_skip %}
+        <div class="step-actions">
+          {% if row.status == "waiting" %}
+          <form class="action-form done-form" method="post" action="{{ base }}/done">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <p class="field">
+              <label for="note-{{ key }}">Not (isteğe bağlı)</label>
+              <input id="note-{{ key }}" name="note" type="text" autocomplete="off"{{ off }}>
+            </p>
+            <p class="form-actions"><button class="btn btn-primary" type="submit"{{ off }}>{{ icon("i-check") }}<span>Tamamlandı</span><span class="visually-hidden">: {{ title }}</span></button></p>
+          </form>
+          {% endif %}
+          {% if row.status == "failed" %}
+          <form class="action-form" method="post" action="{{ base }}/retry">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="btn btn-primary" type="submit"{{ off }}>{{ icon("i-retry") }}<span>Tekrar dene</span><span class="visually-hidden">: {{ title }}</span></button>
+          </form>
+          {% endif %}
+          {% if can_skip %}
+          {% if running %}
+          <button class="btn btn-danger-outline" type="button" disabled>{{ icon("i-skip") }}<span>Atla</span><span class="visually-hidden">: {{ title }}</span></button>
+          {% else %}
+          <details class="skip-details">
+            <summary class="btn btn-danger-outline">{{ icon("i-skip") }}<span>Atla</span><span class="visually-hidden">: {{ title }}</span></summary>
+            <form class="action-form skip-form" method="post" action="{{ base }}/skip">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <p class="field">
+                <label for="reason-{{ key }}">Atlama gerekçesi</label>
+                <textarea id="reason-{{ key }}" name="reason" rows="2" required></textarea>
+              </p>
+              <p class="form-actions"><button class="btn btn-danger" type="submit">{{ icon("i-skip") }}<span>Atla</span></button></p>
+            </form>
+          </details>
+          {% endif %}
+          {% endif %}
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty-state">Bu fazda adım yok.</p>
+    {% endif %}
+  </section>
+  {% endfor %}
+</section>
+{% if oob %}{% include "_run_alerts.html" %}{% endif %}

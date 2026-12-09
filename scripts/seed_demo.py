@@ -1,0 +1,186 @@
+"""Arayüz denetimi için demo veri: geçici dizinde demo kullanıcı ve farklı durumlarda çalıştırmalar.
+
+Gerçek sistem gerekmez: komutlara sabit çıktı veren `FakeRunner` kullanılır. Demo parolası her
+çalıştırmada rastgele üretilir ve yalnızca bu betiğin standart çıktısına (JSON satırı) yazılır.
+
+    python3 scripts/seed_demo.py --data <dizin>               # yalnızca veri üret
+    python3 scripts/seed_demo.py --data <dizin> --port 8765   # üret ve 127.0.0.1'de sun
+
+Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}}.
+"""
+
+import argparse
+import json
+import re
+import secrets
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.engine.runner import CommandResult, FakeRunner  # noqa: E402
+from app.service import Paths, build_engine, open_store  # noqa: E402
+from app.web.auth import hash_password  # noqa: E402
+from app.web.webdb import WebDb  # noqa: E402
+
+SID = "XYZ"
+USER = "demo"
+TABLE_RE = re.compile(r'FROM "[^"]+"\."([^"]+)"')
+TABLE_OUTPUT = {
+    "CVERS": 'COMPONENT,RELEASE\n"SAP_BASIS","758"\n"SAP_ABA","758"\n',
+    "DBCON": 'CON_NAME,DBMS,PASSWORD\n"BW_DB","HDB","demo-gizli"\n',
+    "RFCDES": ('RFCDEST,RFCTYPE,RFCOPTIONS\n"C4R_RFC","3","H=ornek-host"\n'
+               '"B4Q_BW","3","H=bw-host"\n'),
+    "HTTPURLLOC": ('PROTOCOL,HOST,PORT\n"HTTPS","portal.ornek.local","443"\n'
+                   '"HTTP","eski.ornek.local","8000"\n'),
+}
+GENERIC_OUTPUT = 'NAME,VALUE\n"A","1"\n'
+RFCDES_AFTER = ('RFCDEST,RFCTYPE,RFCOPTIONS\n"C4R_RFC","3","H=baska-host"\n'
+                '"C4S_YENI","3","H=yeni-host"\n')
+
+
+def make_runner(state: dict) -> FakeRunner:
+    def respond(command, stdin):
+        if command == "echo $SAPSYSTEMNAME":
+            return CommandResult(0, f"{SID}\n")
+        if command.startswith("sapcontrol"):
+            return CommandResult(3, "GREEN")
+        if command.startswith("hdbsql"):
+            table = TABLE_RE.search(command).group(1)
+            if table == "RFCDES" and state.get("rfcdes_changed") and state.get("restored"):
+                return CommandResult(0, RFCDES_AFTER)
+            return CommandResult(0, TABLE_OUTPUT.get(table, GENERIC_OUTPUT))
+        return CommandResult(0)
+    return FakeRunner(respond)
+
+
+class Demo:
+    def __init__(self, paths: Paths):
+        self.paths = paths
+        self.store = open_store(paths)
+        self.db = WebDb(Path(paths.data) / "web.db")
+
+    def start(self, state: dict) -> tuple[int, object]:
+        engine = build_engine(self.paths, SID, make_runner(state))
+        run_id = engine.start()
+        self.db.audit(USER, "start", run_id, SID)
+        return run_id, engine
+
+    def advance(self, engine, run_id: int) -> str:
+        new_state = engine.advance(run_id)
+        self.db.audit(USER, "advance", run_id, new_state)
+        return new_state
+
+    def waiting(self, run_id: int) -> list:
+        return [r for r in self.store.steps(run_id) if r.status == "waiting"]
+
+    def drive(self, engine, run_id: int, skip: set[str] = frozenset()) -> str:
+        """İlerler, bekleyen manual adımları onaylar (ya da atlar), ilerleme durana kadar."""
+        while True:
+            state = self.advance(engine, run_id)
+            waiting = self.waiting(run_id)
+            if not waiting:
+                return state
+            for r in waiting:
+                if r.step_id in skip:
+                    reason = "Bu sistemde kullanılmıyor"
+                    engine.skip(run_id, r.step_id, r.phase, reason)
+                    self.db.audit(USER, "skip", run_id, f"{r.step_id} ({r.phase}): {reason}")
+                else:
+                    engine.confirm_manual(run_id, r.step_id, r.phase, "yapıldı")
+                    self.db.audit(USER, "done", run_id, f"{r.step_id} ({r.phase}): yapıldı")
+
+    def restore(self, engine, run_id: int, state: dict) -> None:
+        engine.confirm_restore(run_id)
+        self.db.audit(USER, "confirm_restore", run_id, SID)
+        state["restored"] = True
+
+
+def seed(data_dir: Path) -> dict:
+    """Veri dizinini sıfırdan kurar; demo kullanıcı ve çalıştırma numaralarını döner."""
+    data_dir = data_dir.resolve()
+    if data_dir.exists():
+        shutil.rmtree(data_dir)
+    inv = data_dir / "inventory"
+    inv.mkdir(parents=True)
+    shutil.copy(ROOT / "inventory" / "ORNEK.yaml", inv / f"{SID}.yaml")
+    paths = Paths(inventory=inv, catalog=ROOT / "steps", data=data_dir / "data")
+    Path(paths.data).mkdir()
+    password = secrets.token_urlsafe(18)
+    WebDb(Path(paths.data) / "web.db").add_user(USER, hash_password(password))
+    demo = Demo(paths)
+    runs: dict[str, int] = {}
+
+    # Tamamlanmış: bir manual adım atlanmış.
+    state: dict = {}
+    run_id, engine = demo.start(state)
+    assert demo.drive(engine, run_id, skip={"spnego"}) == "WAIT_RESTORE"
+    demo.restore(engine, run_id, state)
+    assert demo.drive(engine, run_id) == "DONE"
+    runs["done"] = run_id
+
+    # Hatalı adımlı: restore sonrası RFCDES değişmiş → kontrol başarısız, farkta değişiklik var.
+    state = {"rfcdes_changed": True}
+    run_id, engine = demo.start(state)
+    assert demo.drive(engine, run_id) == "WAIT_RESTORE"
+    demo.restore(engine, run_id, state)
+    assert demo.drive(engine, run_id) == "CHECK"
+    runs["failed"] = run_id
+
+    # Restore bekleyen.
+    state = {}
+    run_id, engine = demo.start(state)
+    assert demo.drive(engine, run_id) == "WAIT_RESTORE"
+    runs["restore"] = run_id
+
+    # Çalışan: Post process'te ön hazırlık kaydı gösteren manual adım onay bekliyor.
+    state = {}
+    run_id, engine = demo.start(state)
+    assert demo.drive(engine, run_id) == "WAIT_RESTORE"
+    demo.restore(engine, run_id, state)
+    while not any(r.step_id == "uconcockpit_kontrol" for r in demo.waiting(run_id)):
+        demo.advance(engine, run_id)
+        for r in demo.waiting(run_id):
+            if r.step_id != "uconcockpit_kontrol":
+                engine.confirm_manual(run_id, r.step_id, r.phase, "yapıldı")
+                demo.db.audit(USER, "done", run_id, f"{r.step_id} ({r.phase}): yapıldı")
+    runs["waiting"] = run_id
+
+    # Çalışan: Ön hazırlıkta bir adım "çalışıyor" (yalnızca Store ile; motor ve worker yok).
+    # Sunum kipinde bu çalıştırma arka planda çalışıyor sayılır (bkz. main), böylece
+    # .spin ve devre dışı düğmeler de ölçülür.
+    run_id, _ = demo.start({})
+    demo.store.set_step(run_id, "sistem_ayakta", "pre", "ok", "GetProcessList tamam")
+    demo.store.set_step(run_id, "versiyonlar", "pre", "running")
+    runs["running"] = run_id
+
+    return {"user": USER, "password": password, "runs": runs, "paths": paths}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--data", required=True, type=Path, help="demo veri dizini (silinip kurulur)")
+    parser.add_argument("--port", type=int, help="verilirse 127.0.0.1'de sunar")
+    args = parser.parse_args(argv)
+    result = seed(args.data)
+    paths = result.pop("paths")
+    print(json.dumps(result), flush=True)
+    if args.port:
+        import uvicorn
+
+        from app.web.main import create_app
+
+        app = create_app(paths, runner_factory=lambda system: make_runner({"restored": True}),
+                         secure_cookies=False)
+        # İş parçacığı başlatmadan "çalışıyor" görünümü: yalnızca demo çalıştırması için.
+        worker, running_id = app.state.worker, result["runs"]["running"]
+        real_is_running = worker.is_running
+        worker.is_running = lambda rid: rid == running_id or real_is_running(rid)
+        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

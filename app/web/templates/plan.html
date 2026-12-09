@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block content %}
+<h1>Komut dökümü: {{ sid }}</h1>
+<p>Sisteme bağlanmadan çıkarılan döküm; hiçbir komut çalıştırılmaz.</p>
+{% if entries %}
+<div class="panel table-panel">
+<table class="data-table cards">
+  <thead><tr><th scope="col">Faz</th><th scope="col">Adım</th><th scope="col">Komutlar</th></tr></thead>
+  <tbody>
+    {% for step_id, phase, commands in entries %}
+    <tr>
+      <td data-label="Faz">{{ phase_names.get(phase, phase) }}</td>
+      <td data-label="Adım">{{ titles.get(step_id, step_id) }} <code class="step-id">{{ step_id }}</code></td>
+      <td data-label="Komutlar">
+        {% if commands %}
+        <ul class="command-list">{% for c in commands %}<li><code>{{ c }}</code></li>{% endfor %}</ul>
+        {% else %}Komut yok: elle yapılacak{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% if disabled %}
+<section class="disabled-steps panel" aria-labelledby="disabled-heading">
+  <h2 id="disabled-heading">Kapalı adımlar</h2>
+  <ul class="step-list compact-list">
+    {% for s in disabled %}
+    <li class="step"><span class="step-title">{{ s.title }}</span> <code class="step-id">{{ s.id }}</code></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<p class="back-link"><a class="btn btn-ghost" href="/">{{ icon("i-back") }}<span>Çalıştırmalara dön</span></a></p>
+{% endblock %}

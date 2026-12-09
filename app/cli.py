@@ -1,36 +1,31 @@
 """Komut satırı: refresh çalıştırmasını başlatır, ilerletir, onaylar ve durumunu gösterir."""
 
 import argparse
-import json
+import getpass
+import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from app.engine.catalog import ID_RE, CatalogError, StepDef, load_catalog
+from app.engine.catalog import CatalogError, StepDef, load_catalog
 from app.engine.engine import Engine, EngineError
-from app.engine.inventory import SID_RE, InventoryError, System, load_system
-from app.engine.runner import CommandResult, Runner, SSHRunner
+from app.engine.inventory import InventoryError, System
+from app.engine.runner import Runner, SSHRunner
 from app.engine.store import Store
+from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, load_system_for,
+                         open_store, read_diff)
 from app.steps import HANDLERS
+from app.web.auth import hash_password
+from app.web.webdb import WebDb
 
-STATE_NAMES = {
-    "PRE": "Ön hazırlık",
-    "WAIT_RESTORE": "Restore bekleniyor",
-    "POST": "Post process",
-    "CHECK": "Kontrol",
-    "DONE": "Tamamlandı",
-}
+USER_RE = re.compile(r"^[a-z0-9_.-]{2,32}$")
+MIN_PASSWORD = 12
+LOCALHOST = "127.0.0.1"
 
 
 class CliError(Exception):
     pass
-
-
-class _NoConnection:
-    """Bağlantı gerektirmeyen komutlar için: çağrılırsa hata verir, hiçbir şey çalıştırmaz."""
-
-    def run(self, command: str, *, stdin: str | None = None) -> CommandResult:
-        raise CliError("Bu komut sisteme bağlanmaz; komut çalıştırılamaz")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -62,19 +57,77 @@ def _parser() -> argparse.ArgumentParser:
     d = sub.add_parser("diff", help="snapshot farkını göster")
     d.add_argument("run", type=int)
     d.add_argument("step")
+
+    u = sub.add_parser("user", help="web arayüzü kullanıcıları").add_subparsers(
+        dest="user_command", required=True)
+    u.add_parser("add", help="kullanıcı ekle (parola sorulur)").add_argument("name")
+    u.add_parser("passwd", help="parola değiştir (parola sorulur)").add_argument("name")
+    u.add_parser("list", help="kullanıcıları listele")
+
+    s = sub.add_parser("serve", help="web arayüzünü başlat")
+    s.add_argument("--host", default=LOCALHOST, help=f"dinlenecek adres (varsayılan {LOCALHOST})")
+    s.add_argument("--port", type=int, default=8080, help="port (varsayılan 8080)")
+    s.add_argument("--insecure-cookies", action="store_true",
+                   help=f"çerezlerde Secure bayrağı olmaz (yalnızca --host {LOCALHOST})")
     return p
 
 
-def _load_system(inventory: Path, sid: str) -> System:
-    if not SID_RE.fullmatch(sid):
-        raise InventoryError(f"Geçersiz SID: {sid!r}")
-    path = inventory / f"{sid}.yaml"
-    if not path.exists():
-        raise InventoryError(f"{sid} için envanter dosyası yok: {path}")
-    system = load_system(path)
-    if system.sid != sid:
-        raise InventoryError(f"{path} dosyasındaki sid {system.sid}, beklenen {sid}")
-    return system
+def _ask_password() -> str:
+    """Parolayı iki kez sorar; eşleşmezse ya da kısaysa CliError. Parola yazdırılmaz."""
+    first = getpass.getpass("Parola: ")
+    second = getpass.getpass("Parola (tekrar): ")
+    if first != second:
+        raise CliError("Parolalar eşleşmiyor")
+    if len(first) < MIN_PASSWORD:
+        raise CliError(f"Parola en az {MIN_PASSWORD} karakter olmalı")
+    return first
+
+
+def _user(args, data: Path) -> int:
+    data.mkdir(parents=True, exist_ok=True)
+    db = WebDb(data / "web.db")
+    if args.user_command == "list":
+        now = datetime.now(timezone.utc)
+        for user in db.list_users():
+            locked = f"  kilitli: {user.locked_until}" if db.is_locked(user.name, now) else ""
+            print(f"{user.name}{locked}")
+        return 0
+
+    name = args.name
+    if not USER_RE.fullmatch(name):
+        raise CliError(f"Geçersiz kullanıcı adı: {name!r} (izin verilen: a-z 0-9 _ . -, 2-32)")
+    exists = db.get_password_hash(name) is not None
+    if args.user_command == "add":
+        if exists:
+            raise CliError(f"Kullanıcı zaten var: {name}")
+        try:
+            db.add_user(name, hash_password(_ask_password()))
+        except ValueError:
+            raise CliError(f"Kullanıcı zaten var: {name}") from None
+        print(f"Kullanıcı eklendi: {name}")
+    else:
+        if not exists:
+            raise CliError(f"Kullanıcı yok: {name}")
+        try:
+            db.set_password(name, hash_password(_ask_password()))
+        except KeyError:
+            raise CliError(f"Kullanıcı yok: {name}") from None
+        print(f"Parola değiştirildi: {name}")
+    return 0
+
+
+def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> int:
+    if args.insecure_cookies and args.host != LOCALHOST:
+        raise CliError(f"--insecure-cookies yalnızca --host {LOCALHOST} ile kullanılır; "
+                       "düz HTTP ile ağa açılmaz")
+    import uvicorn
+
+    from app.web.main import create_app
+
+    app = create_app(paths, runner_factory=runner_factory,
+                     secure_cookies=not args.insecure_cookies)
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
 
 
 def _status_lines(store: Store, catalog: list[StepDef], run_id: int) -> list[str]:
@@ -88,8 +141,7 @@ def _status_lines(store: Store, catalog: list[StepDef], run_id: int) -> list[str
     return lines
 
 
-def _diff_lines(path: Path) -> list[str]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+def _diff_lines(data: dict) -> list[str]:
     lines = []
     for table, d in data.items():
         lines.append(f"{table}: {len(d['changed'])} değişen, {len(d['removed'])} eksik, "
@@ -103,22 +155,23 @@ def _diff_lines(path: Path) -> list[str]:
 
 
 def _run(args, runner_factory: Callable[[System], Runner]) -> int:
-    inventory, catalog_dir, data = Path(args.inventory), Path(args.catalog), Path(args.data)
+    paths = Paths(Path(args.inventory), Path(args.catalog), Path(args.data))
+    catalog_dir, data = paths.catalog, paths.data
+
+    if args.command == "user":
+        return _user(args, data)
+
+    if args.command == "serve":
+        return _serve(args, paths, runner_factory)
 
     # diff ve status katalog gerektirmez: bozuk bir katalog süren çalıştırmayı okunmaz yapmamalı.
     if args.command == "diff":
-        if not ID_RE.fullmatch(args.step):
-            raise CliError(f"Geçersiz adım: {args.step!r} (izin verilen: a-z 0-9 _)")
-        path = data / "runs" / str(args.run) / "snapshot" / args.step / "diff.json"
-        if not path.exists():
+        diff = read_diff(paths, args.run, args.step)
+        if diff is None:
             print(f"Fark kaydı yok: {args.step} (çalıştırma {args.run}); "
                   f"adımın sonrası henüz çalışmamış olabilir", file=sys.stderr)
             return 2
-        try:
-            lines = _diff_lines(path)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise CliError(f"Fark kaydı okunamadı: {path}: {exc}") from exc
-        print("\n".join(lines))
+        print("\n".join(_diff_lines(diff)))
         return 0
 
     if args.command == "status":
@@ -132,22 +185,24 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
         catalog = load_catalog(catalog_dir)
 
     if args.command == "plan":
-        system = _load_system(inventory, args.sid)
+        system = load_system_for(paths, args.sid)
         # plan depoya ve sisteme dokunmaz: store kullanılmaz, runner çağrılırsa hata verir.
-        engine = Engine(None, system, catalog, _NoConnection(), data, HANDLERS)
+        engine = Engine(None, system, catalog, NoConnection(), data, HANDLERS)
         for step_id, phase, commands in engine.plan():
             if not commands:
                 print(f"{phase:<6} {step_id:<20} (komut yok: elle yapılacak)")
             for command in commands:
                 print(f"{phase:<6} {step_id:<20} {command}")
+        for step in catalog:
+            if not step.enabled:
+                print(f"kapalı  {step.id}  {step.title}")
         return 0
 
-    data.mkdir(parents=True, exist_ok=True)
-    store = Store(data / "state.db")
+    store = open_store(paths)
 
     if args.command == "start":
-        system = _load_system(inventory, args.sid)
-        run_id = Engine(store, system, catalog, _NoConnection(), data, HANDLERS).start()
+        system = load_system_for(paths, args.sid)
+        run_id = Engine(store, system, catalog, NoConnection(), data, HANDLERS).start()
         print(f"Çalıştırma {run_id} başlatıldı ({system.sid}). "
               f"Sıradaki: python -m app.cli advance {run_id}")
         return 0
@@ -161,8 +216,8 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
         print("\n".join(_status_lines(store, catalog, run.id)))
         return 0
 
-    system = _load_system(inventory, run.sid)
-    runner = runner_factory(system) if args.command == "advance" else _NoConnection()
+    system = load_system_for(paths, run.sid)
+    runner = runner_factory(system) if args.command == "advance" else NoConnection()
     engine = Engine(store, system, catalog, runner, data, HANDLERS)
 
     if args.command == "advance":
@@ -191,7 +246,7 @@ def main(argv: list[str] | None = None,
         return exc.code if isinstance(exc.code, int) else 2
     try:
         return _run(args, runner_factory)
-    except (EngineError, InventoryError, CatalogError, CliError) as exc:
+    except (EngineError, InventoryError, CatalogError, ServiceError, CliError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 2
 

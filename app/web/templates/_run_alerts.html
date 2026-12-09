@@ -1,0 +1,6 @@
+{% from "_macros.html" import icon %}
+<div id="run-alerts"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- if advance_error %}
+  <p class="flash flash-error">{{ icon("st-failed") }}<span>{% if advance_error == locked_message %}{{ locked_message }}{% else %}İlerletme hatası: {{ advance_error }}{% endif %}</span></p>
+  {%- endif %}
+</div>
