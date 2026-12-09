@@ -93,6 +93,10 @@ Son 3 sürüm ve son 5 yedek saklanır. Durum: `sudo sap-refresh-update --status
 Yedek yalnızca `state.db` ve `web.db`'yi kapsar. Envanter (`inventory/`), SSH anahtarları
 (`data/keys/`) ve onaylı parmak izleri (`data/known_hosts`) sürümden bağımsız veri dizininde
 (`/var/lib/sap-refresh/`) durur, güncellemede değişmez ve yedeğe girmez; bunları ayrıca yedekleyin.
+Katalog ekranında yapılan yerel katalog değişiklikleri (kapatılan/açılan adımlar, elle eklenen
+adımlar) de veri dizinindedir (`/var/lib/sap-refresh/data/katalog_yerel.yaml`); güncellemede korunur,
+yedeğe girmez. Yeni sürümde kalkan bir adıma ait yerel kayıt Katalog ekranında "artık yok" olarak
+görünür.
 
 `sap-refresh.conf` yalnızca sahibi root ise ve grup/diğerleri yazamıyorsa okunur. Kod ve veri
 dizinleri aynı ya da iç içe olamaz.

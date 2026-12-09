@@ -49,6 +49,7 @@ python -m app.cli [--inventory inventory] [--catalog steps] [--data data] <komut
 | `serve [--host 127.0.0.1] [--port 8080] [--insecure-cookies] [--tls-cert PEM --tls-key PEM]` | Web arayüzünü başlatır (aşağıya bakın) |
 | `version` | Sürümü basar (`VERSION` dosyası, yoksa pyproject sürümü + `-dev`) |
 | `busy` | Çalışan adım varsa listeler; çıkış 0: boşta, 1: meşgul |
+| `catalog list` | Birleşik kataloğu (sürüm + yerel katman) listeler: id, tür, fazlar, Açık/Kapalı, kaynak (Sürüm/Yerel); salt okunur |
 | `backup HEDEF` | `state.db` ve `web.db`'nin tutarlı kopyasını boş `HEDEF` dizinine alır |
 
 Dizinler bayrak > ortam değişkeni (`SAP_REFRESH_INVENTORY`, `SAP_REFRESH_STEPS`, `SAP_REFRESH_DATA`) > varsayılan sırasıyla belirlenir. Veritabanları `PRAGMA user_version` ile sürümlenir; daha yeni bir sürümle oluşturulmuş veritabanı açılmaz. Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
@@ -75,6 +76,16 @@ python -m app.cli serve --insecure-cookies   # yalnızca bu makineden: http://12
   3. *HANA anahtarını kur*: `hdbuserstore SET <hdb_key> <host:port> <kullanıcı>`; parola pty üzerinden standart girdiye yazılır (komut satırına asla). Başarısızsa sunucuda elle çalıştırılacak parolasız komut gösterilir. **Gerçek sistemde doğrulanmadı.**
   4. *Bağlantıyı sına*: `sapcontrol ... GetProcessList` (çıkış kodu 3) ve `hdbsql -U <hdb_key> -x -a "SELECT 1 FROM DUMMY"`.
 - Parolalar yalnızca o istekte kullanılır; log'a, işlem kaydına, yanıta ve diske yazılmaz. Her işlem 20 sn zaman aşımlıdır.
+
+## Katalog ekranı
+
+- **Katalog** ekranı (`/catalog`) adımları aşamalara göre (Ön hazırlık / Post process / Kontrol) listeler: başlık, id, tür, durum (Açık/Kapalı) ve kaynak (Sürüm/Yerel). Birden çok aşaması olan adım her aşamasında görünür; Aç/Kapat durumu tektir.
+- Değişiklikler sürümle gelen `steps/` dosyalarına değil, veri dizinindeki yerel katmana yazılır: `<data>/katalog_yerel.yaml` (atomik, izin 600; güncellemede ezilmez). İçerik: `disabled` (kapatılan adımlar), `enabled` (sürümde kapalı gelip açılanlar; yalnızca `manual`, `snapshot`, `capture`, `check`), `steps` (elle eklenen adımlar). Dosya yoksa katalog sürümdekinin aynısıdır. Birleştirme tek yerdedir (`app/catalog_local.py`, `service.load_catalog_full`): CLI (`plan`, `start`, `advance`, `catalog list`) ve tüm web ekranları aynı birleşik kataloğu görür.
+- **Kapat / Aç**: sürümde kapalı gelen `export`/`import` adımı arayüzden açılamaz (doğrulanmamış yazma adımı; düğme yerine neden yazar). Açık bir `import` adımı varken aynı `params.name`'li `export` adımı kapatılamaz, export kapalıyken import açılamaz. Bir `manual` adımın `show` listesindeki adım ya da `secstore_temizlik` kapatılırsa yalnızca uyarı verilir.
+- **Elle adım ekle**: başlık (3–80 karakter), aşama, talimat (1–2000 karakter) ve "şu adımdan sonra" (o aşamadaki açık bir adım; boşsa aşamanın sonu). Tür her zaman `manual`, tek aşamalıdır; id başlıktan üretilir (`yerel_<başlık>`, benzersiz). Hedef adım sonradan kapatılır ya da kalkarsa yerel adım aşamanın sonuna düşer. Yerel adımlar düzenlenir ve (onay adımıyla) silinir; `show` desteklenmez.
+- Yerel dosyada sürümde artık olmayan bir id hata değildir: yok sayılır ve ekranda "artık yok" notuyla listelenir (*Temizle*).
+- **Kilit**: herhangi bir sistemde tamamlanmamış (Tamamlandı olmayan) çalıştırma varken katalog değiştirilemez; ekran salt okunur olur ve bu çalıştırmaları listeler, sunucu da değiştiren istekleri reddeder (409).
+- Her değişiklik işlem kaydına kullanıcı, işlem ve adım id'siyle yazılır (talimat metni yazılmaz).
 
 ## Bir refresh'in akışı
 

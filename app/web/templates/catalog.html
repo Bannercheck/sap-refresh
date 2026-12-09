@@ -37,9 +37,9 @@
       {% set s = r.step %}
       <tr{% if not s.enabled %} class="row-off"{% endif %}>
         <th scope="row" data-label="Adım"><span><span class="step-title">{{ s.title }}</span> <code class="step-id">{{ s.id }}</code></span></th>
-        <td data-label="Tür">{{ type_names.get(s.type, s.type) }}</td>
+        <td data-label="Tür" class="nowrap">{{ type_names.get(s.type, s.type) }}</td>
         <td data-label="Durum">{% if s.enabled %}<span class="badge badge-ok">{{ icon("st-ok") }}<span>Açık</span></span>{% else %}<span class="badge badge-skipped">{{ icon("st-skipped") }}<span>Kapalı</span></span>{% endif %}</td>
-        <td data-label="Kaynak">{{ source_names[r.source] }}</td>
+        <td data-label="Kaynak" class="nowrap">{{ source_names[r.source] }}</td>
         <td data-label="İşlem"><div class="catalog-actions">
           {% if lock_runs %}
           <span class="table-note">Salt okunur</span>

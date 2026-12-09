@@ -602,5 +602,6 @@ select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(-
 .catalog-lock p { margin: 0 0 .375rem; }
 .lock-runs, .stale-list { margin: 0 0 .75rem; padding-left: 1.25rem; }
 .lock-runs { margin: 0; }
-.lock-runs a { display: inline-flex; align-items: center; min-height: 44px; }
+.lock-runs a { display: block; min-height: 44px; padding: .625rem 0; }
 .stale-list li { overflow-wrap: anywhere; }
+.catalog-table .nowrap { white-space: nowrap; }
