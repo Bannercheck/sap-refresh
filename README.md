@@ -6,7 +6,7 @@ Okuma yalnızca `hdbsql` ile (salt okunur), yazma yalnızca `R3trans` ile yapıl
 
 ## Kurulum
 
-Sunucuya paketle kurulum (RHEL 8, kendi Python'uyla, systemd servisi, TLS, güncelleme ve geri dönüş): [KURULUM.md](KURULUM.md). Paket `scripts/build_package.sh` ile derlenir, uçtan uca sınaması `scripts/package_e2e.sh`.
+Sunucuya paketle kurulum (RHEL 8, kendi Python'uyla, systemd servisi, TLS, güncelleme ve geri dönüş): [KURULUM.md](KURULUM.md). Paket `scripts/build_package.sh` ile derlenir, uçtan uca sınaması `scripts/package_e2e.sh`. `main`'e her commit GitHub Actions ile test edilip paketlenir ve Releases'e konur: [OTOMATIK-PAKET.md](OTOMATIK-PAKET.md).
 
 Geliştirme için Python 3.12 veya üstü gerekir.
 
