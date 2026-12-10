@@ -171,9 +171,9 @@ def test_cache_retries_after_detect_error():
             raise RuntimeError("geçici")
         return rfcsdk.SdkStatus("eksik", "/x", "", "yok")
     cache = rfcsdk.CachedDetector(ttl=60, detect=flaky, clock=lambda: 0.0)
-    with pytest.raises(RuntimeError):
-        cache.get()
-    assert cache.get().durum == "eksik"
+    st = cache.get()                       # istisna dışarı çıkmaz: Bozuk + neden
+    assert st.durum == "bozuk" and "geçici" in st.neden
+    assert cache.get().durum == "eksik"    # hata önbelleğe alınmaz, sonraki istek yeniler
 
 
 def test_cli_rfcsdk_missing_exit_1(tmp_path, monkeypatch, capsys):
@@ -197,3 +197,122 @@ def test_cli_rfcsdk_broken_exit_1(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SAPNWRFC_HOME", str(home))
     assert main(["rfcsdk"]) == 1
     assert "RFC SDK: Bozuk" in capsys.readouterr().out
+
+
+# --- erişilemeyen SDK klasörü (izin) ---
+
+def lock(tmp_path, monkeypatch, locked: Path):
+    """locked dizinine girilemesin: root değilsek gerçekten 000, root isek os.stat/os.access yaması."""
+    import os
+    if os.geteuid() != 0:
+        locked.chmod(0)
+        return lambda: locked.chmod(0o755)
+    real_stat, real_access = os.stat, os.access
+
+    def inside(p):
+        try:
+            return Path(os.fsdecode(p)).is_relative_to(locked) and Path(os.fsdecode(p)) != locked
+        except TypeError:
+            return False
+
+    def fake_stat(p, *a, **kw):
+        if inside(p):
+            raise PermissionError(13, "Permission denied", str(p))
+        return real_stat(p, *a, **kw)
+
+    def fake_access(p, mode, *a, **kw):
+        if inside(p):
+            return False
+        return real_access(p, mode, *a, **kw)
+    monkeypatch.setattr(os, "stat", fake_stat)
+    monkeypatch.setattr(os, "access", fake_access)
+    return lambda: None
+
+
+@pytest.fixture
+def locked_sdk(tmp_path, monkeypatch):
+    """<tmp>/sap (girilemez)/nwrfcsdk/lib/libsapnwrfc.so"""
+    home = sdk_dir(tmp_path / "sap" / "nwrfcsdk")
+    unlock = lock(tmp_path, monkeypatch, tmp_path / "sap")
+    yield home
+    unlock()
+
+
+def test_permission_denied_is_broken_not_exception(locked_sdk, tmp_path, monkeypatch):
+    monkeypatch.setattr(rfcsdk, "DEFAULT_HOME", locked_sdk)
+    st = rfcsdk.detect(environ={}, probe=never)
+    assert st.durum == "bozuk" and st.yol == str(locked_sdk) and st.surum == ""
+    assert st.neden.startswith(f"SDK klasörüne erişilemiyor (izin): {locked_sdk}.")
+    assert f"chmod a+rX {tmp_path / 'sap'} && chmod -R a+rX" in st.neden
+    assert "\n" not in st.neden and len(st.neden) <= rfcsdk.REASON_MAX
+
+
+def test_access_reason_default_path_full_command():
+    reason = rfcsdk.access_reason(Path("/usr/local/sap/nwrfcsdk"))
+    assert reason == ("SDK klasörüne erişilemiyor (izin): /usr/local/sap/nwrfcsdk. Servis "
+                      "kullanıcısının okuyabilmesi için: chmod a+rX /usr/local/sap && "
+                      "chmod -R a+rX /usr/local/sap/nwrfcsdk")
+    assert len(reason) <= rfcsdk.REASON_MAX
+    assert "chmod a+rX /opt/sap && chmod -R a+rX /opt/sap/nwrfcsdk" in \
+        rfcsdk.access_reason(Path("/opt/sap/nwrfcsdk"))
+
+
+def test_permission_denied_first_candidate_stops_search(locked_sdk, tmp_path, monkeypatch):
+    """İlk aday erişilemezse sonraki (sağlam) adaya sessizce geçilmez."""
+    monkeypatch.setattr(rfcsdk, "DEFAULT_HOME", sdk_dir(tmp_path / "varsayilan"))
+    st = rfcsdk.detect(environ={"SAPNWRFC_HOME": str(locked_sdk)}, probe=never)
+    assert st.durum == "bozuk" and st.yol == str(locked_sdk) and "izin" in st.neden
+
+
+def test_unreadable_library_is_permission_broken(tmp_path, monkeypatch):
+    import os
+    home = sdk_dir(tmp_path / "sdk")
+    lib = home / "lib" / "libsapnwrfc.so"
+    monkeypatch.setattr(os, "access", lambda p, m, *a, **k: False)
+    st = rfcsdk.detect(environ={"SAPNWRFC_HOME": str(home)}, probe=never)
+    assert st.durum == "bozuk" and "izin" in st.neden and str(lib) not in st.yol
+
+
+def test_probe_oserror_and_unexpected_errors_do_not_escape(tmp_path):
+    home = sdk_dir(tmp_path / "sdk")
+
+    def boom(lib, timeout):
+        raise PermissionError(13, "Permission denied", str(lib))
+    st = rfcsdk.detect(environ={"SAPNWRFC_HOME": str(home)}, probe=boom)
+    assert st.durum == "bozuk" and "Permission denied" in st.neden
+
+    def weird(lib, timeout):
+        raise ValueError("garip")
+    st = rfcsdk.detect(environ={"SAPNWRFC_HOME": str(home)}, probe=weird)
+    assert st.durum == "bozuk" and "garip" in st.neden
+
+
+def test_other_oserror_on_stat_is_broken(tmp_path, monkeypatch):
+    import os
+    home = sdk_dir(tmp_path / "sdk")
+
+    def eio(p, *a, **kw):
+        raise OSError(5, "Input/output error", str(p))
+    monkeypatch.setattr(os, "stat", eio)
+    st = rfcsdk.detect(environ={"SAPNWRFC_HOME": str(home)}, probe=never)
+    assert st.durum == "bozuk" and "Input/output error" in st.neden
+
+
+def test_cli_rfcsdk_permission_denied_no_traceback(locked_sdk, monkeypatch, capsys):
+    monkeypatch.setattr(rfcsdk, "DEFAULT_HOME", locked_sdk)
+    monkeypatch.delenv("SAPNWRFC_HOME", raising=False)
+    assert main(["rfcsdk"]) == 1
+    cap = capsys.readouterr()
+    assert "RFC SDK: Bozuk" in cap.out and "SDK klasörüne erişilemiyor (izin)" in cap.out
+    assert "chmod -R a+rX" in cap.out
+    assert "Traceback" not in cap.out + cap.err
+
+
+def test_cli_rfcsdk_unexpected_detect_error(monkeypatch, capsys):
+    def boom():
+        raise RuntimeError("beklenmedik")
+    monkeypatch.setattr(rfcsdk, "detect", boom)
+    assert main(["rfcsdk"]) == 1
+    cap = capsys.readouterr()
+    assert "RFC SDK: Bozuk" in cap.out and "beklenmedik" in cap.out
+    assert "Traceback" not in cap.out + cap.err

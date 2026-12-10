@@ -99,7 +99,10 @@ def _backup(paths: Paths, target: Path) -> int:
 
 
 def _rfcsdk() -> int:
-    st = rfcsdk.detect()
+    try:
+        st = rfcsdk.detect()
+    except Exception as exc:  # detect() fırlatmaz; yine de iz dökümü basılmasın
+        st = rfcsdk.failure(exc)
     print(f"RFC SDK: {st.name}" + (f" (sürüm {st.surum})" if st.surum else ""))
     print(f"yol: {st.yol}")
     if st.neden:

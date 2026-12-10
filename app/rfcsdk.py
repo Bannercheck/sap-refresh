@@ -1,6 +1,7 @@
 """SAP NW RFC SDK kontrolü: kurulu mu, yüklenebiliyor mu, sürümü ne?
 
-Arama sırası: `SAPNWRFC_HOME` ortam değişkeni, sonra DEFAULT_HOME. Kütüphane web sürecine hiç
+Arama sırası: `SAPNWRFC_HOME` ortam değişkeni, sonra DEFAULT_HOME; erişilemeyen (izin) aday
+sıradakine geçmeden "bozuk" döner. detect() istisna fırlatmaz. Kütüphane web sürecine hiç
 yüklenmez: yükleme ayrı, kısa ömürlü bir alt süreçte (`sys.executable -c`, LD_LIBRARY_PATH=
 <yol>/lib, zaman aşımı TIMEOUT sn) denenir. Sonuç web arayüzünde CACHE_SECONDS boyunca bellekte
 tutulur (CachedDetector), böylece her sayfa açılışında süreç başlamaz.
@@ -8,6 +9,7 @@ tutulur (CachedDetector), böylece her sayfa açılışında süreç başlamaz.
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -93,15 +95,65 @@ def _candidates(environ) -> list[Path]:
     return out
 
 
+def access_reason(home: Path) -> str:
+    """İzin sorunu için tek satır neden ve düzeltme komutu (üst klasör yoldan türetilir)."""
+    return _short(f"SDK klasörüne erişilemiyor (izin): {home}. Servis kullanıcısının okuyabilmesi "
+                  f"için: chmod a+rX {home.parent} && chmod -R a+rX {home}")
+
+
+def failure(exc: BaseException, environ=None) -> SdkStatus:
+    """Beklenmedik hata için "bozuk" durum (CLI ve web çökmesin)."""
+    environ = os.environ if environ is None else environ
+    try:
+        yol = str(_candidates(environ)[0])
+    except Exception:
+        yol = str(DEFAULT_HOME)
+    return SdkStatus("bozuk", yol, "", _short(f"denetim hatası: {exc}") or "denetim hatası")
+
+
+def _check(home: Path) -> str:
+    """"yok" | "izin" | "var"; başka OSError dışarı çıkar."""
+    lib = home / LIB
+    try:
+        st = os.stat(lib)
+    except (FileNotFoundError, NotADirectoryError):
+        return "yok"
+    except PermissionError:
+        return "izin"
+    if not stat.S_ISREG(st.st_mode):
+        return "yok"
+    return "var" if os.access(lib, os.R_OK) else "izin"
+
+
 def detect(environ=None, probe: Probe | None = None) -> SdkStatus:
+    try:
+        return _detect(environ, probe)
+    except Exception as exc:  # hiçbir koşulda istisna dışarı çıkmaz
+        return failure(exc, environ)
+
+
+def _detect(environ=None, probe: Probe | None = None) -> SdkStatus:
     environ = os.environ if environ is None else environ
     probe = probe or subprocess_probe
     homes = _candidates(environ)
-    home = next((h for h in homes if (h / LIB).is_file()), None)
+    home = None
+    for h in homes:
+        try:
+            found = _check(h)
+        except OSError as exc:
+            return SdkStatus("bozuk", str(h), "", _short(f"{h / LIB} denetlenemedi: {exc}"))
+        if found == "izin":
+            return SdkStatus("bozuk", str(h), "", access_reason(h))
+        if found == "var":
+            home = h
+            break
     if home is None:
         return SdkStatus("eksik", str(homes[0]), "",
                          f"{LIB} bulunamadı: " + ", ".join(str(h) for h in homes))
-    ok, version, reason = probe(home / LIB, TIMEOUT)
+    try:
+        ok, version, reason = probe(home / LIB, TIMEOUT)
+    except Exception as exc:
+        ok, version, reason = False, "", f"denetim hatası: {exc}"
     if ok:
         return SdkStatus("kurulu", str(home), _short(version), "")
     return SdkStatus("bozuk", str(home), "", _short(reason) or "kütüphane yüklenemedi")
@@ -132,7 +184,10 @@ class CachedDetector:
                 self._cond.wait()   # ilk denetim sürüyor
         value = None
         try:
-            value = (self._detect or detect)()
+            try:
+                value = (self._detect or detect)()
+            except Exception as exc:   # sayfa açılsın; hata önbelleğe alınmaz, sonraki istek yeniler
+                return failure(exc)
             return value
         finally:
             with self._cond:

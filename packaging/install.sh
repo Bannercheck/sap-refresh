@@ -301,6 +301,15 @@ if ((MKUSER)); then
 fi
 own() { if ((MKUSER)); then chown "$SVC_USER:" "$@"; fi; }
 
+# RFC SDK: root'un [[ -f ]] denetimi geçse de servis kullanıcısı üst klasöre giremeyebilir.
+# Kütüphaneyi servis kullanıcısı olarak okumayı dener; okuyamıyorsa uyarır (kurulum sürer).
+# --no-user (servis root) ve --root (sınama) kiplerinde atlanır.
+if [[ -n $RFCSDK && -n $OWNER_USER && -z $ROOT && $(id -u) -eq 0 ]]; then
+  if ! runuser -u "$OWNER_USER" -- test -r "$RFCSDK/lib/libsapnwrfc.so" 2>/dev/null; then
+    warn "SDK klasörüne erişilemiyor (izin): $RFCSDK. Servis kullanıcısının okuyabilmesi için: chmod a+rX $(dirname "$RFCSDK") && chmod -R a+rX $RFCSDK"
+  fi
+fi
+
 # --- kod ---
 claim_dir "$R_PREFIX" .sap-refresh-install releases current
 claim_dir "$R_STATE" .sap-refresh-state data tls

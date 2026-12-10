@@ -549,8 +549,11 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
 
     @app.get("/")
     def dashboard_page(request: Request, user: str = Depends(require_user)):
-        ctx = dashboard.collect(paths, app.state.store, app.state.webdb,
-                                app.state.rfcsdk.get())
+        try:
+            sdk = app.state.rfcsdk.get()
+        except Exception as exc:  # SDK denetimi Dashboard'u düşürmesin
+            sdk = rfcsdk.failure(exc)
+        ctx = dashboard.collect(paths, app.state.store, app.state.webdb, sdk)
         ctx.update(title="Dashboard", type_names=cl.TYPE_NAMES,
                    default_sdk_home=str(rfcsdk.DEFAULT_HOME),
                    notices=app.state.notice.pop(_flash_key(request)))
