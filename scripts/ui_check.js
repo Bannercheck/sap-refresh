@@ -381,6 +381,18 @@ async function main() {
         await check("update-errors", null, 422);
         // Dashboard dolu, süren çalıştırma yok (yalnızca tamamlanmış çalıştırma).
         await checkWithDetails("dashboard-done", `${base2}/`);
+        // Dashboard kartından Kapat: aynı faz açık gelir, başarı bandı; sonra geri Aç (sonraki
+        // genişlik/tema aynı sunucuyu kullanır).
+        await page.goto(`${base2}/?faz=pre`, { waitUntil: "networkidle" });
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("#step-pre-spnego form button[type=submit]")]);
+        await check("dashboard-toggled", null);
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("#step-pre-spnego form button[type=submit]")]);
+        // Kural reddi Dashboard'dan: hata bandı, faz açık.
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("#step-pre-rfc_export form button[type=submit]")]);
+        await check("dashboard-toggle-error", null);
         // Dashboard boş: hiç çalıştırma yok (üçüncü sunucu).
         await page.goto(`${base3}/login`, { waitUntil: "networkidle" });
         await page.fill("#username", demo3.user);

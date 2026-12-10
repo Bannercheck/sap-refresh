@@ -42,7 +42,22 @@ doldurun (`sudo -u saprefresh cp ...`). Komutlar: `sudo sap-refresh plan --sid C
 ## SAP NW RFC SDK
 
 SDK pakete dahil değildir; SAP'den indirip açın. Varsayılan yer `/usr/local/sap/nwrfcsdk`
-(`lib/libsapnwrfc.so` bu dizinin altında olmalı). Başka bir yere açtıysanız:
+(`lib/libsapnwrfc.so` bu dizinin altında olmalı):
+
+```sh
+sudo mkdir -p /usr/local/sap
+sudo cp -r nwrfcsdk /usr/local/sap/          # açılmış SDK klasörü
+sudo chmod a+rX /usr/local/sap && sudo chmod -R a+rX /usr/local/sap/nwrfcsdk
+sudo restorecon -R /usr/local/sap            # SELinux açıksa
+echo /usr/local/sap/nwrfcsdk/lib | sudo tee /etc/ld.so.conf.d/nwrfcsdk.conf && sudo ldconfig
+sudo sap-refresh rfcsdk                      # doğrulama: Kurulu ve sürüm
+```
+
+`chmod` şarttır: servis kullanıcısı (`saprefresh`) üst klasöre (`/usr/local/sap`) giremezse
+durum **Bozuk** olur, neden olarak "SDK klasörüne erişilemiyor (izin)" ve düzeltme komutu
+yazılır; kurulum da aynı uyarıyı verir. `ldconfig` sap-refresh için gerekmez (kütüphaneyi
+yüklerken alt sürece `LD_LIBRARY_PATH=<yol>/lib` verir); SDK'nın kendi komutlarının (`startrfc`
+vb.) kütüphaneyi bulması içindir. Başka bir yere açtıysanız:
 
 ```sh
 sudo ./install.sh --rfcsdk /opt/sap/nwrfcsdk

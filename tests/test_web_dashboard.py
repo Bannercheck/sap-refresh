@@ -147,3 +147,33 @@ def test_phase_with_failed_step_opens(auth, run_id):  # noqa: F811
     assert "open" in pre_attrs and "Ön hazırlık" in pre_sum
     assert re.search(r'<span class="badge badge-failed">.*?>1</span> şu an başarısız', pre_sum, re.S)
     assert "open" not in post_attrs and "open" not in check_attrs
+
+
+class RaisingDetector:
+    def get(self):
+        raise PermissionError(13, "Permission denied", "/usr/local/sap/nwrfcsdk/lib/libsapnwrfc.so")
+
+
+def test_dashboard_200_when_detector_raises(paths):  # noqa: F811
+    client = make(paths, RaisingDetector())
+    login(client)
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "RFC SDK" in r.text and "Bozuk" in r.text and "Permission denied" in r.text
+
+
+def test_dashboard_200_with_real_cached_detector_on_locked_sdk(paths, tmp_path, monkeypatch):  # noqa: F811
+    from app import rfcsdk
+    from tests.test_rfcsdk import lock, sdk_dir
+    home = sdk_dir(tmp_path / "sap" / "nwrfcsdk")
+    unlock = lock(tmp_path, monkeypatch, tmp_path / "sap")
+    try:
+        monkeypatch.setattr(rfcsdk, "DEFAULT_HOME", home)
+        monkeypatch.delenv("SAPNWRFC_HOME", raising=False)
+        client = make(paths, rfcsdk.CachedDetector())
+        login(client)
+        r = client.get("/")
+        assert r.status_code == 200
+        assert "Bozuk" in r.text and "SDK klasörüne erişilemiyor (izin)" in r.text
+    finally:
+        unlock()
