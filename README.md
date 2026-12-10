@@ -51,6 +51,7 @@ python -m app.cli [--inventory inventory] [--catalog steps] [--data data] <komut
 | `busy` | Çalışan adım varsa listeler; çıkış 0: boşta, 1: meşgul |
 | `catalog list` | Birleşik kataloğu (sürüm + yerel katman) listeler: id, tür, fazlar, Açık/Kapalı, kaynak (Sürüm/Yerel); salt okunur |
 | `backup HEDEF` | `state.db` ve `web.db`'nin tutarlı kopyasını boş `HEDEF` dizinine alır |
+| `rfcsdk` | SAP NW RFC SDK durumu: Kurulu (sürüm) / Eksik / Bozuk, yol ve neden; çıkış 0: kurulu, 1: değil |
 
 Dizinler bayrak > ortam değişkeni (`SAP_REFRESH_INVENTORY`, `SAP_REFRESH_STEPS`, `SAP_REFRESH_DATA`) > varsayılan sırasıyla belirlenir. Veritabanları `PRAGMA user_version` ile sürümlenir; daha yeni bir sürümle oluşturulmuş veritabanı açılmaz. Hata durumunda mesaj stderr'e yazılır, çıkış kodu 2'dir. Durum `data/state.db`'de, kayıtlar `data/runs/<RUN>/` altında tutulur.
 
@@ -63,7 +64,9 @@ python -m app.cli serve --insecure-cookies   # yalnızca bu makineden: http://12
 
 - Girişsiz yalnızca `/login`, `/healthz` (`{"status":"ok","version":...}`) ve `/static/*` açıktır. Oturum çerezi (`sr_session`) `HttpOnly`, `SameSite=Strict` ve varsayılan olarak `Secure`'dur; `Secure` çerez düz HTTP üzerinden geri gönderilmez. Bu yüzden `serve` ağa açılacaksa (`127.0.0.1`/`localhost`/`::1` dışında) `--tls-cert` ve `--tls-key` zorunludur; `--insecure-cookies` yalnızca bu yerel adreslerle kabul edilir, aksi hâlde komut çıkış kodu 2 ile durur.
 - 5 hatalı girişte hesap 15 dakika kilitlenir; hata mesajı kilit durumunu ayırt etmez. Başarılı giriş ve çıkış işlem kaydına yazılır.
-- Sayfalar: çalıştırmalar listesi, sistem başına komut dökümü (`/plan/<SID>`), çalıştırma sayfası (faz şeridi, faz başına adımlar, kapalı adımlar; açıkken 2 saniyede bir yenilenir), snapshot farkı, yazdırılabilir teslim raporu ve işlem kaydı.
+- Açılış sayfası **Dashboard** (`/`); üst menü: Dashboard, Çalıştırmalar (`/runs`), Sistemler, Katalog. Sayfalar: çalıştırmalar listesi, sistem başına komut dökümü (`/plan/<SID>`), çalıştırma sayfası (faz şeridi, faz başına adımlar, kapalı adımlar; açıkken 2 saniyede bir yenilenir), snapshot farkı, yazdırılabilir teslim raporu ve işlem kaydı.
+- **Dashboard** yalnızca okur: üstte sayı kartları (tamamlanan refresh / toplam çalıştırma, açık çalıştırma, otomatik işlem, elle onay, hata, tanımlı sistem), süren çalıştırma kartları (faz şeridi, ilerleme, sizi bekleyen adımlar), fazlara göre adım kartları (kaç kez çalıştı, başarılı / başarısız / atlanan dağılımı, son durum, ortalama süre) ve yan sütunda Araç durumu (sürüm, RFC SDK, katalog), Sistemler (SID başına son çalıştırma) ve Son işlemler (işlem kaydının son 8 satırı). Katalogda artık olmayan adımların geçmiş kayıtları sayılara girer, kart üretmez. "Otomatik işlem" ve "Elle onay" ayrımı adımın bugünkü katalog türüne göredir (katalogda olmayan adım otomatik sayılır). Kopyalanan satır sayısı gösterilmez (veritabanında ayrı alan yok).
+- **RFC SDK** (`app/rfcsdk.py`): `SAPNWRFC_HOME`, sonra `/usr/local/sap/nwrfcsdk` aranır; `lib/libsapnwrfc.so` ayrı, kısa ömürlü bir alt süreçte yüklenmeye çalışılır (5 sn zaman aşımı, web süreci kütüphaneyi yüklemez), sürüm `RfcGetVersion` ile okunur. Web arayüzünde sonuç 60 sn bellekte tutulur. Henüz SDK'yı kullanan adım yok; eksikliği hiçbir adımı engellemez.
 - Dış kaynak yok: betik (`htmx.min.js` 2.x), stil ve ikonlar `app/web/static/` altından sunulur.
 
 ## Sistemler ve bağlantı kurulumu

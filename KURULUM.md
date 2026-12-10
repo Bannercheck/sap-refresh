@@ -39,6 +39,21 @@ işaretsiz bir dizine kurmaz, `uninstall.sh` da işaretsiz dizini silmez.
 Envanter: `/var/lib/sap-refresh/inventory/ORNEK.yaml` dosyasını `<SID>.yaml` olarak kopyalayıp
 doldurun (`sudo -u saprefresh cp ...`). Komutlar: `sudo sap-refresh plan --sid C4Q` vb.
 
+## SAP NW RFC SDK
+
+SDK pakete dahil değildir; SAP'den indirip açın. Varsayılan yer `/usr/local/sap/nwrfcsdk`
+(`lib/libsapnwrfc.so` bu dizinin altında olmalı). Başka bir yere açtıysanız:
+
+```sh
+sudo ./install.sh --rfcsdk /opt/sap/nwrfcsdk
+```
+
+Bulunursa birime `Environment=SAPNWRFC_HOME=<yol>`, `sap-refresh.conf`'a `SAP_REFRESH_RFCSDK`
+yazılır (güncellemede korunur). Bulunamazsa kurulum uyarı verip sürer (çıkış 0); SDK'yı sonradan
+açınca `install.sh --rfcsdk <yol>` ile yeniden çalıştırıp `sudo systemctl restart sap-refresh`.
+Durum: `sudo sap-refresh rfcsdk` (Kurulu ve sürüm / Eksik / Bozuk ve neden) ya da Dashboard'daki
+Araç durumu kartı. Şu an SDK'yı kullanan adım yok.
+
 ## İlk kullanıcı
 
 Kurulum sonunda kullanıcı yoksa sorulur. Sonradan:
