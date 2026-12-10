@@ -2,7 +2,8 @@
 # Paketin uçtan uca sınaması (root gerekmez, systemd'siz): derle -> geçici köke kur ->
 # kullanıcı ekle -> TLS ile sun -> meşgulken güncelleme reddi -> güncelle -> bozuk paketle
 # güncelle (otomatik geri dönüş) -> güncelleme sırasında SIGINT (geri dönüş) -> --rollback ->
-# aynı sürümle güncelleme reddi -> yapılandırma/yol denetimleri -> kaldırma. Parola rastgele
+# aynı sürümle güncelleme reddi -> yapılandırma/yol denetimleri -> RFC SDK (--rfcsdk var/yok,
+# güncelleme ve geri dönüşte korunması) -> kaldırma. Parola rastgele
 # üretilir ve hiçbir yere yazdırılmaz.
 #
 #   scripts/package_e2e.sh            # geçici dizin: $TMPDIR altında, sonda silinir
@@ -98,7 +99,7 @@ PKGD=$(repack "$PKG2" "$V2" ".gizli" "$WORK/nokta")
 step "kurulum: install.sh --root --no-systemd --no-user"
 mkdir -p "$WORK/x1"
 tar -xzf "$PKG1" -C "$WORK/x1"
-"$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null
+"$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null 2>&1 | tee "$WORK/kurulum.out"
 cert_sum=$(sha256sum "$TLS/cert.pem")
 "$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null >/dev/null
 [[ $(sha256sum "$TLS/cert.pem") == "$cert_sum" ]] || fail "yeniden kurulum sertifikayı değiştirdi"
@@ -133,6 +134,42 @@ rc=0; SAP_REFRESH_STATE_DIR=/opt/sap-refresh "$R/opt/sap-refresh/current/uninsta
 { ((rc != 0)) && grep -q "iç içe" "$WORK/icice2.err"; } || fail "uninstall iç içe dizini kabul etti"
 [[ -d $R/opt/sap-refresh/current/app ]] || fail "uninstall reddederken bir şey sildi"
 echo "yabancı dizin, /opt, boşluklu yol ve iç içe kod/veri dizini reddedildi"
+
+step "RFC SDK yok: uyarı, kurulum sürer, birimde SAPNWRFC_HOME yok"
+grep -q "RFC SDK bulunamadı: /usr/local/sap/nwrfcsdk/lib/libsapnwrfc.so yok" "$WORK/kurulum.out" \
+  || fail "SDK yokken uyarı yazılmadı"
+! grep -q '^Environment=SAPNWRFC_HOME' "$UNITF" || fail "SDK yokken birime SAPNWRFC_HOME yazıldı"
+# shellcheck disable=SC2016  # $ bilerek düz metin
+grep -qx ': "${SAP_REFRESH_RFCSDK:=}"' "$R/etc/sap-refresh/sap-refresh.conf" || fail "conf'ta boş SAP_REFRESH_RFCSDK yok"
+rc=0; "$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user --rfcsdk /opt/yok-sdk \
+  </dev/null >/dev/null 2>"$WORK/sdk-yok.err" || rc=$?
+{ ((rc == 0)) && grep -q "RFC SDK bulunamadı: /opt/yok-sdk/lib/libsapnwrfc.so" "$WORK/sdk-yok.err"; } \
+  || fail "--rfcsdk olmayan yol: çıkış $rc ya da uyarı yok"
+rc=0; "$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user --rfcsdk 'opt/göreli' \
+  </dev/null >/dev/null 2>&1 || rc=$?
+((rc != 0)) || fail "--rfcsdk göreli yol kabul edildi"
+env -i "$SR" rfcsdk >"$WORK/sdk-cli.out" || rc=$?
+grep -q "RFC SDK: Eksik" "$WORK/sdk-cli.out" || fail "sap-refresh rfcsdk Eksik demedi"
+echo "uyarı verildi, kurulum sürdü (çıkış 0); göreli yol reddedildi; CLI: Eksik"
+
+step "RFC SDK var: --rfcsdk /opt/nwrfcsdk (sahte, yüklenemeyen kütüphane)"
+mkdir -p "$R/opt/nwrfcsdk/lib"
+echo "sahte" > "$R/opt/nwrfcsdk/lib/libsapnwrfc.so"
+"$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user --rfcsdk /opt/nwrfcsdk \
+  </dev/null >"$WORK/sdk-var.out" 2>&1 || fail "--rfcsdk ile kurulum başarısız"
+grep -q "RFC SDK bulundu: /opt/nwrfcsdk" "$WORK/sdk-var.out" || fail "SDK bulundu notu yok"
+sdk_ok() {  # birim ve conf SDK ayarını taşıyor mu
+  grep -qx "Environment=SAPNWRFC_HOME=$R/opt/nwrfcsdk" "$UNITF" \
+    && grep -qx ': "${SAP_REFRESH_RFCSDK:=/opt/nwrfcsdk}"' "$R/etc/sap-refresh/sap-refresh.conf"
+}
+sdk_ok || fail "birim ya da conf'ta SDK ayarı yok"
+rc=0; env -i "$SR" rfcsdk >"$WORK/sdk-cli.out" || rc=$?
+{ ((rc == 1)) && grep -q "RFC SDK: Bozuk" "$WORK/sdk-cli.out" && grep -q "yol: $R/opt/nwrfcsdk" "$WORK/sdk-cli.out"; } \
+  || fail "sarmalayıcı SAPNWRFC_HOME'u geçirmedi ya da durum Bozuk değil"
+"$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null >/dev/null 2>&1
+sdk_ok || fail "--rfcsdk'sız yeniden kurulum SDK ayarını sildi"
+sed -n '/SAPNWRFC_HOME/p' "$UNITF" | sed 's/^/  birim: /'
+echo "birim ve conf yazıldı; sarmalayıcı yolu geçiriyor (CLI: Bozuk, çıkış 1); yeniden kurulumda korundu"
 
 step "sarmalayıcı: env -i sap-refresh version"
 got=$(env -i "$SR" version)
@@ -179,6 +216,8 @@ echo "healthz: $(healthz)"
 wait_version "$V2" || fail "güncelleme sonrası sürüm $V2 değil"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı güncellemede kayboldu"
 echo "kullanıcı hâlâ var: e2e"
+sdk_ok || fail "güncelleme RFC SDK ayarını korumadı"
+echo "RFC SDK ayarı (birim ve conf) korundu"
 
 step "bozuk paketle güncelleme: $V2 -> $VB (geri dönüş beklenir)"
 rc=0
@@ -229,6 +268,7 @@ step "--rollback: $V2 -> $V1"
 wait_version "$V1" || fail "rollback sonrası $V1 değil"
 echo "healthz: $(healthz)"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı rollback'te kayboldu"
+sdk_ok || fail "--rollback RFC SDK ayarını korumadı"
 
 step "aynı sürümle güncelleme reddi"
 for p in "$PKG1" "$PKG2"; do

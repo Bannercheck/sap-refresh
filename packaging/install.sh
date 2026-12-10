@@ -1,7 +1,7 @@
 #!/bin/bash
 # sap-refresh kurulumu (RHEL 8, root). Paketi açtığınız dizinden çalıştırın:
 #
-#   ./install.sh [--root <dizin>] [--no-systemd] [--no-user] [--helpers-only]
+#   ./install.sh [--root <dizin>] [--no-systemd] [--no-user] [--helpers-only] [--rfcsdk <yol>]
 #
 # Yeniden çalıştırılabilir: veri dizinine ve var olan sertifikaya dokunmaz. Kurulu başka bir
 # sürüm varsa kodu değiştirmez (güncelleme için sap-refresh-update).
@@ -14,12 +14,17 @@
 #   SAP_REFRESH_CONF_DIR   /etc/sap-refresh        sap-refresh.conf
 #   SAP_REFRESH_UNIT_DIR   /etc/systemd/system     sap-refresh.service
 #   SAP_REFRESH_PORT       8443
+#   SAP_REFRESH_RFCSDK     /usr/local/sap/nwrfcsdk SAP NW RFC SDK (--rfcsdk ile de verilir)
 #
 # --root <dizin>: tüm yollar bu dizinin altına kurulur (sınama için; root gerekmez).
 # --no-systemd: birim dosyası yazılır ama systemctl çağrılmaz. --no-user: kullanıcı açılmaz,
 # sahiplik değiştirilmez, sarmalayıcı kullanıcı değiştirmez ve servis root çalışır (uyarı).
 # --helpers-only: yalnızca sarmalayıcı, güncelleyici, yapılandırma ve birim bu paketten yazılır
 # (+ daemon-reload); sap-refresh-update kullanır. Kurulum yapılmış olmalı.
+# --rfcsdk <yol>: SAP NW RFC SDK dizini (<yol>/lib/libsapnwrfc.so). Verilmezse sırasıyla
+# SAP_REFRESH_RFCSDK, var olan sap-refresh.conf ve /usr/local/sap/nwrfcsdk denenir. Bulunursa
+# birime Environment=SAPNWRFC_HOME=<yol> ve conf'a SAP_REFRESH_RFCSDK yazılır; bulunmazsa
+# uyarı verilir ve kuruluma devam edilir (SDK'yı kullanan adım henüz yok).
 # Kod ve veri dizinlerine işaret dosyası yazılır (.sap-refresh-install, .sap-refresh-state);
 # boş olmayan ve işaretsiz bir dizine kurulmaz.
 set -euo pipefail
@@ -74,6 +79,7 @@ ROOT=""
 SYSTEMD=1
 MKUSER=1
 HELPERS_ONLY=0
+RFCSDK_ARG=""
 while (($#)); do
   case $1 in
     --root) [[ $# -ge 2 ]] || die "--root bir dizin ister"; ROOT=$2; shift 2 ;;
@@ -81,7 +87,9 @@ while (($#)); do
     --no-systemd) SYSTEMD=0; shift ;;
     --no-user) MKUSER=0; shift ;;
     --helpers-only) HELPERS_ONLY=1; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    --rfcsdk) [[ $# -ge 2 && -n $2 ]] || die "--rfcsdk bir dizin ister"; RFCSDK_ARG=$2; shift 2 ;;
+    --rfcsdk=*) RFCSDK_ARG=${1#--rfcsdk=}; [[ -n $RFCSDK_ARG ]] || die "--rfcsdk bir dizin ister"; shift ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     *) die "bilinmeyen seçenek: $1" ;;
   esac
 done
@@ -141,7 +149,9 @@ render() {  # render <şablon> <hedef> <kip>
   local drop=()
   # --no-user: User=/Group= yazılmaz (boş User= ve var olmayan grup birimi bozardı).
   if [[ -z $OWNER_USER ]]; then drop=(-e '/^User=@SVC_USER@$/d' -e '/^Group=@SVC_GROUP@$/d'); fi
-  sed "${drop[@]}" -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
+  # SDK bulunmadıysa Environment=SAPNWRFC_HOME= satırı yazılmaz.
+  if [[ -z $RFCSDK ]]; then drop+=(-e '/^Environment=SAPNWRFC_HOME=@RFCSDK@$/d'); fi
+  sed "${drop[@]}" -e "s#@RFCSDK@#${RFCSDK:+$ROOT$RFCSDK}#g" -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
       -e "s#@SVC_USER@#$OWNER_USER#g" -e "s#@SVC_GROUP@#$SVC_GROUP#g" -e "s#@PORT@#$PORT#g" \
       "$1" > "$2.tmp"
   chmod "$3" "$2.tmp"
@@ -164,6 +174,7 @@ write_helpers() {
 : "\${SAP_REFRESH_UNIT_DIR:=$UNIT_DIR}"
 : "\${SAP_REFRESH_PORT:=$PORT}"
 : "\${SAP_REFRESH_SYSTEMD:=$CONF_SYSTEMD}"
+: "\${SAP_REFRESH_RFCSDK:=$RFCSDK}"
 EOF2
   chmod 644 "$R_CONF/sap-refresh.conf.tmp"
   mv "$R_CONF/sap-refresh.conf.tmp" "$R_CONF/sap-refresh.conf"
@@ -189,6 +200,25 @@ if ((HELPERS_ONLY)) && [[ -f $R_CONF/sap-refresh.conf ]]; then
   # shellcheck disable=SC2016  # $ bilerek düz metin
   old=$(sed -n 's/^: "\${SAP_REFRESH_SYSTEMD:=\([01]\)}"$/\1/p' "$R_CONF/sap-refresh.conf" | head -n1)
   CONF_SYSTEMD=${old:-$SYSTEMD}
+fi
+
+# --- SAP NW RFC SDK ---
+# Sıra: --rfcsdk, SAP_REFRESH_RFCSDK, var olan conf, varsayılan. Yalnızca dosya varlığına bakılır;
+# yüklenebilirlik `sap-refresh rfcsdk` ile denetlenir.
+RFCSDK_DEFAULT=/usr/local/sap/nwrfcsdk
+RFCSDK_WANT=${RFCSDK_ARG:-${SAP_REFRESH_RFCSDK:-}}
+if [[ -z $RFCSDK_WANT && -f $R_CONF/sap-refresh.conf ]]; then
+  # shellcheck disable=SC2016  # $ bilerek düz metin
+  RFCSDK_WANT=$(sed -n 's/^: "\${SAP_REFRESH_RFCSDK:=\(.*\)}"$/\1/p' "$R_CONF/sap-refresh.conf" | head -n1)
+fi
+RFCSDK_WANT=${RFCSDK_WANT:-$RFCSDK_DEFAULT}
+valid_path "RFC SDK yolu" "$RFCSDK_WANT"
+RFCSDK=""
+if [[ -f $ROOT$RFCSDK_WANT/lib/libsapnwrfc.so ]]; then
+  RFCSDK=$RFCSDK_WANT
+  note "RFC SDK bulundu: $RFCSDK (birime SAPNWRFC_HOME yazılır)"
+else
+  warn "RFC SDK bulunamadı: $RFCSDK_WANT/lib/libsapnwrfc.so yok. Kurulum sürüyor; SDK'yı açtıktan sonra install.sh --rfcsdk <yol> ile yeniden çalıştırın (durum: sap-refresh rfcsdk)"
 fi
 
 if ((HELPERS_ONLY)); then
