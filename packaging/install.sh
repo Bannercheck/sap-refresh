@@ -23,8 +23,11 @@
 # (+ daemon-reload); sap-refresh-update kullanır. Kurulum yapılmış olmalı.
 # --rfcsdk <yol>: SAP NW RFC SDK dizini (<yol>/lib/libsapnwrfc.so). Verilmezse sırasıyla
 # SAP_REFRESH_RFCSDK, var olan sap-refresh.conf ve /usr/local/sap/nwrfcsdk denenir. Bulunursa
-# birime Environment=SAPNWRFC_HOME=<yol> ve conf'a SAP_REFRESH_RFCSDK yazılır; bulunmazsa
-# uyarı verilir ve kuruluma devam edilir (SDK'yı kullanan adım henüz yok).
+# birime Environment=SAPNWRFC_HOME=<yol> yazılır; bulunmazsa uyarı verilir ve kuruluma devam
+# edilir (SDK'yı kullanan adım henüz yok). İstenen yol her durumda conf'a (SAP_REFRESH_RFCSDK)
+# yazılır: sonraki kurulum ve güncelleme aynı yola bakar.
+# Yeniden kurulumda birim değiştiyse ve servis çalışıyorsa, süren adım yoksa servis yeniden
+# başlatılır; süren adım varsa başlatılmaz, uyarı verilir.
 # Kod ve veri dizinlerine işaret dosyası yazılır (.sap-refresh-install, .sap-refresh-state);
 # boş olmayan ve işaretsiz bir dizine kurulmaz.
 set -euo pipefail
@@ -49,8 +52,8 @@ warn() { echo "Uyarı: $*" >&2; }
 valid_path() {
   local name=$1 v=$2
   [[ $v == /* ]] || die "$name mutlak yol olmalı: $v"
-  [[ $v != *[\$\`\'\"\\\#\&[:space:]]* ]] \
-    || die "$name içinde \$, ters tırnak, tırnak, boşluk ya da yeni satır olamaz: $v"
+  [[ $v != *[\$\`\'\"\\\#\&%[:space:]]* ]] \
+    || die "$name içinde \$, ters tırnak, tırnak, %, boşluk ya da yeni satır olamaz: $v"
   [[ $v == / || ( $v != *//* && $v != */ && /$v/ != */./* && /$v/ != */../* ) ]] \
     || die "$name düz bir yol olmalı (., .., // ya da sonda / olmaz): $v"
   if [[ ${3:-} == silinebilir ]]; then
@@ -174,7 +177,7 @@ write_helpers() {
 : "\${SAP_REFRESH_UNIT_DIR:=$UNIT_DIR}"
 : "\${SAP_REFRESH_PORT:=$PORT}"
 : "\${SAP_REFRESH_SYSTEMD:=$CONF_SYSTEMD}"
-: "\${SAP_REFRESH_RFCSDK:=$RFCSDK}"
+: "\${SAP_REFRESH_RFCSDK:=$RFCSDK_WANT}"
 EOF2
   chmod 644 "$R_CONF/sap-refresh.conf.tmp"
   mv "$R_CONF/sap-refresh.conf.tmp" "$R_CONF/sap-refresh.conf"
@@ -328,7 +331,33 @@ EOF
   note "kendinden imzalı sertifika üretildi (CN=$host, 825 gün): $CERT"
 fi
 
+# unit_restart: birim değişti. Süren adım varken (busy çıkışı 0 değil) yeniden başlatılmaz.
+unit_restart() {
+  local rc=0
+  "$R_BIN/sap-refresh" busy >/dev/null 2>&1 || rc=$?
+  if ((rc != 0)); then
+    local why="çalışan adım var"
+    ((rc == 1)) || why="süren adım denetimi başarısız (çıkış $rc)"
+    warn "birim değişti ama $why; servis yeniden başlatılmadı. Adım bitince servisi şu komutla yeniden başlatın: systemctl restart sap-refresh"
+    return 0
+  fi
+  if ((SYSTEMD)); then
+    systemctl restart sap-refresh.service
+    note "birim değişti; servis yeniden başlatıldı"
+  else
+    note "birim değişti; systemd yok (--no-systemd): servis çalışıyorsa şu komutla yeniden başlatın: systemctl restart sap-refresh"
+  fi
+}
+
+old_unit=""
+if [[ -f $R_UNIT/sap-refresh.service ]]; then old_unit=$(<"$R_UNIT/sap-refresh.service"); fi
 write_helpers "$APP"
+unit_changed=0
+[[ -n $old_unit && $old_unit != "$(<"$R_UNIT/sap-refresh.service")" ]] && unit_changed=1
+if ((unit_changed)); then
+  # systemd'de yalnızca çalışan servis yeniden başlatılır (çalışmıyorsa enable --now başlatır).
+  if ((SYSTEMD == 0)) || systemctl is-active --quiet sap-refresh.service; then unit_restart; fi
+fi
 if ((SYSTEMD)); then
   systemctl enable --now sap-refresh.service
   note "servis etkin: systemctl status sap-refresh"

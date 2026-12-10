@@ -92,6 +92,8 @@ def test_dashboard_with_open_run(auth, paths, run_id):  # noqa: F811
     assert "<progress" in html and "Versiyonlar" in html   # başarısız adım: dikkat listesi
     assert "Ön hazırlık" in html and "Post process" in html and "Kontrol" in html
     assert "Başarısız" in html
+    assert "şu an başarısız adım" in html            # Hata kartı: geçmiş değil, bugünkü durum
+    assert "şu an başarısız</span>" in html          # adım kartı göstergesi
 
 
 def test_dashboard_installed_sdk_and_cache_used(paths):  # noqa: F811

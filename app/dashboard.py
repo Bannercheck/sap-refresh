@@ -27,7 +27,7 @@ class Counts:
     open: int       # açık çalıştırma
     auto: int       # başarıyla biten, elle olmayan adım
     manual: int     # onaylanan elle adım
-    failed: int     # başarısız adım
+    failed: int     # şu an başarısız adım (yeniden denenen satır pending olur)
     systems: int    # tanımlı sistem
 
 
@@ -145,7 +145,8 @@ def collect(paths: Paths, store: Store, webdb: WebDb, sdk) -> dict:
                 step=step, phase=ph, source=sources.get(step.id, "release"), stats=st,
                 segments=segments({"ok": st.ok, "failed": st.failed, "skipped": st.skipped})
                 if st else [],
-                avg=duration(st.avg_seconds) if st else ""))
+                # Elle adımda süre insanın bekleme süresidir: gösterilmez.
+                avg=duration(st.avg_seconds) if st and step.type != "manual" else ""))
         phases.append((ph, cards))
 
     latest: dict[str, object] = {}

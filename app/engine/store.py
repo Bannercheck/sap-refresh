@@ -68,7 +68,7 @@ class StepStats:
     skipped: int
     waiting: int
     running: int
-    avg_seconds: float | None   # started_at ve finished_at olan satırların ortalaması
+    avg_seconds: float | None   # started_at ve finished_at olan başarılı (ok) satırların ortalaması
     last_status: str
     last_at: str | None
     last_run_id: int
@@ -172,7 +172,7 @@ class Store:
             totals = c.execute(
                 "SELECT step_id, phase, COUNT(*), SUM(status = 'ok'), SUM(status = 'failed'),"
                 " SUM(status = 'skipped'), SUM(status = 'waiting'), SUM(status = 'running'),"
-                " AVG(CASE WHEN started_at IS NOT NULL AND finished_at IS NOT NULL"
+                " AVG(CASE WHEN status = 'ok' AND started_at IS NOT NULL AND finished_at IS NOT NULL"
                 "     THEN (julianday(finished_at) - julianday(started_at)) * 86400 END)"
                 " FROM steps WHERE status != 'pending' GROUP BY step_id, phase").fetchall()
             last = c.execute(

@@ -33,7 +33,7 @@
     <li class="stat panel{% if c.failed %} stat-alert{% endif %}">
       <span class="stat-label">{{ icon("st-failed") }}<span>Hata</span></span>
       <span class="stat-value num">{{ c.failed }}</span>
-      <span class="stat-note">başarısız adım</span>
+      <span class="stat-note">şu an başarısız adım</span>
     </li>
     <li class="stat panel">
       <span class="stat-label">{{ icon("i-db") }}<span>Tanımlı sistem</span></span>
@@ -121,7 +121,7 @@
           {% endif %}
           <p class="dist-legend">
             {%- if s.ok %}<span class="legend legend-ok"><span class="num">{{ s.ok }}</span> başarılı</span>{% endif %}
-            {%- if s.failed %}<span class="legend legend-failed"><span class="num">{{ s.failed }}</span> başarısız</span>{% endif %}
+            {%- if s.failed %}<span class="legend legend-failed"><span class="num">{{ s.failed }}</span> şu an başarısız</span>{% endif %}
             {%- if s.skipped %}<span class="legend legend-skipped"><span class="num">{{ s.skipped }}</span> atlandı</span>{% endif %}
           </p>
           <p class="step-card-row"><span class="fact-label">Son durum</span> {{ status_badge(s.last_status) }} {% if s.last_at %}<time datetime="{{ s.last_at }}">{{ s.last_at|fmt_short }}</time>{% endif %}</p>

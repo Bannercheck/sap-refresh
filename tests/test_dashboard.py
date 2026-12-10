@@ -82,6 +82,20 @@ def test_store_summary_counts_last_and_average(tmp_path):
     assert {(r.run_id, r.step_id) for r in store.open_run_steps()} == {(r2, "a"), (r2, "b")}
 
 
+def test_store_average_uses_only_ok_rows(tmp_path):
+    store = Store(tmp_path / "state.db")
+    r1 = store.create_run("XYZ", [("a", "pre")])
+    r2 = store.create_run("XYZ", [("a", "pre")])
+    store.set_step(r1, "a", "pre", "ok")
+    store.set_step(r2, "a", "pre", "failed")
+    with closing(sqlite3.connect(tmp_path / "state.db")) as c, c:
+        c.execute("UPDATE steps SET started_at = '2026-01-01T10:00:00+00:00',"
+                  " finished_at = '2026-01-01T10:00:10+00:00' WHERE run_id = ?", (r1,))
+        c.execute("UPDATE steps SET started_at = '2026-01-01T10:00:00+00:00',"
+                  " finished_at = '2026-01-01T11:00:00+00:00' WHERE run_id = ?", (r2,))
+    assert store.step_summary()[("a", "pre")].avg_seconds == pytest.approx(10, abs=0.01)
+
+
 # --- dashboard ---
 
 def test_empty_dashboard(paths):
@@ -154,6 +168,16 @@ def test_step_card_stats_and_segments(paths):
     assert card.avg == "1 dk 30 sn"
     assert [(s.status, s.count, s.width) for s in card.segments] == [
         ("ok", 2, 50), ("failed", 1, 25), ("skipped", 1, 25)]
+
+
+def test_manual_step_card_has_no_average(paths):
+    store = open_store(paths)
+    man = manual_id(paths)
+    rid = build_engine(paths, "XYZ").start()
+    store.set_step(rid, man, "pre", "ok")
+    set_times(paths, rid, man, "pre", "2026-01-01T10:00:00+00:00", "2026-01-01T12:00:00+00:00")
+    card = next(c for c in dict(collect(paths)["phases"])["pre"] if c.step.id == man)
+    assert card.stats.ok == 1 and card.avg == ""
 
 
 def test_removed_step_counted_but_no_card(paths):

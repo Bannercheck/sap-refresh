@@ -1,6 +1,7 @@
 """RFC SDK kontrolü: eksik / bozuk / kurulu, arama sırası, önbellek ve CLI (gerçek SDK yok)."""
 
 import ctypes.util
+import threading
 import shutil
 import subprocess
 from pathlib import Path
@@ -126,6 +127,53 @@ def test_cache_reuses_result_within_ttl(tmp_path):
     cache.get()
     assert len(calls) == 2
     assert rfcsdk.CACHE_SECONDS == 60
+
+
+def test_cache_refresh_does_not_block_other_callers():
+    """Süresi dolunca tek istek yeniler; o sürerken diğerleri eski değeri hemen alır."""
+    clock = [0.0]
+    old = rfcsdk.SdkStatus("eksik", "/x", "", "yok")
+    new = rfcsdk.SdkStatus("kurulu", "/x", "1.2.3", "")
+    started, release = threading.Event(), threading.Event()
+    results = iter([old, new])
+    calls = []
+
+    def slow_detect():
+        value = next(results)
+        calls.append(value)
+        if value is new:
+            started.set()
+            assert release.wait(10)
+        return value
+    cache = rfcsdk.CachedDetector(ttl=60, detect=slow_detect, clock=lambda: clock[0])
+    assert cache.get() is old
+    clock[0] += 61
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("a", cache.get()))
+    t.start()
+    assert started.wait(10)
+    got = []
+    t2 = threading.Thread(target=lambda: got.append(cache.get()))
+    t2.start()
+    t2.join(2)
+    assert not t2.is_alive() and got == [old]     # beklemedi, eski değer
+    release.set()
+    t.join(10)
+    assert out["a"] is new and cache.get() is new and len(calls) == 2
+
+
+def test_cache_retries_after_detect_error():
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("geçici")
+        return rfcsdk.SdkStatus("eksik", "/x", "", "yok")
+    cache = rfcsdk.CachedDetector(ttl=60, detect=flaky, clock=lambda: 0.0)
+    with pytest.raises(RuntimeError):
+        cache.get()
+    assert cache.get().durum == "eksik"
 
 
 def test_cli_rfcsdk_missing_exit_1(tmp_path, monkeypatch, capsys):

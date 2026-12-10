@@ -108,19 +108,35 @@ def detect(environ=None, probe: Probe | None = None) -> SdkStatus:
 
 
 class CachedDetector:
-    """detect() sonucunu ttl saniye bellekte tutar (iş parçacığı güvenli)."""
+    """detect() sonucunu ttl saniye bellekte tutar. Alt süreç kilit dışında çalışır: süresi
+    dolunca tek istek yeniler, o sürerken diğerleri eski değeri hemen alır. Henüz hiç değer
+    yoksa (ilk denetim) diğerleri ilk denetimin bitmesini bekler."""
 
     def __init__(self, ttl: float = CACHE_SECONDS, detect: Callable[[], SdkStatus] | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.ttl, self._detect, self._clock = ttl, detect, clock
         self._value: SdkStatus | None = None
         self._at = 0.0
-        self._lock = threading.Lock()
+        self._refreshing = False
+        self._cond = threading.Condition()
 
     def get(self) -> SdkStatus:
-        with self._lock:
-            now = self._clock()
-            if self._value is None or now - self._at >= self.ttl:
-                self._value = (self._detect or detect)()
-                self._at = now
-            return self._value
+        with self._cond:
+            while True:
+                if self._value is not None and (self._refreshing
+                                                or self._clock() - self._at < self.ttl):
+                    return self._value
+                if not self._refreshing:
+                    self._refreshing = True
+                    break
+                self._cond.wait()   # ilk denetim sürüyor
+        value = None
+        try:
+            value = (self._detect or detect)()
+            return value
+        finally:
+            with self._cond:
+                if value is not None:
+                    self._value, self._at = value, self._clock()
+                self._refreshing = False
+                self._cond.notify_all()
