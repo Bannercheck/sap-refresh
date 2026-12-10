@@ -40,9 +40,10 @@
 
 {% if not available %}
 <section class="panel" aria-labelledby="cli-heading">
-  <h2 id="cli-heading">Arayüzden güncelleme kullanılamıyor</h2>
-  <p>Bu kurulumda güncelleyici systemd birimleri (<code>sap-refresh-updater.path</code>) kurulu değil (ör. <code>--no-systemd</code> ile kuruldu). Sunucuda root olarak:</p>
+  <h2 id="cli-heading">Arayüzden güncelleme bu kurulumda kapalı</h2>
+  <p>Güncellemeyi sunucuda root olarak komut satırından yapın:</p>
   <pre class="update-log" tabindex="0">sudo sap-refresh-update --sha256 &lt;özet&gt; sap-refresh-&lt;sürüm&gt;-linux-x86_64.tar.gz</pre>
+  <p class="field-hint">Açmak için (yalnızca systemd'li kurulumda): <code>sudo /opt/sap-refresh/current/install.sh --web-update</code>. Risk: açıkken web süreci ele geçirilirse saldırgan parola bilmeden güncelleme isteği bırakıp root olabilir.</p>
 </section>
 {% elif pending %}
 <section class="panel" aria-labelledby="pending-heading">
@@ -57,7 +58,7 @@
 {% else %}
 <section class="panel" aria-labelledby="upload-heading">
   <h2 id="upload-heading">Paket yükle ve kur</h2>
-  <p class="flash flash-warning">{{ icon("i-warn") }}<span>Güncelleme root yetkisiyle kurulur: giriş yapabilen her kullanıcı güncelleme yükleyebilir. Paket imzalı değildir; özeti ayrı bir kanaldan doğrulayın.</span></p>
+  <p class="flash flash-warning">{{ icon("i-warn") }}<span>Güncelleme root yetkisiyle kurulur: giriş yapabilen her kullanıcı güncelleme yükleyebilir. Parola denetimi yalnızca web tarafındadır; paket imzası doğrulanmaz. Özeti ayrı bir kanaldan doğrulayın.</span></p>
   <p class="field-hint">Kurulum sırasında yedek alınır; yeni sürüm açılmazsa kendiliğinden eski sürüme dönülür.</p>
   <form class="update-form" method="post" action="/admin/update" enctype="multipart/form-data" novalidate>
     <input type="hidden" name="csrf" value="{{ csrf }}">

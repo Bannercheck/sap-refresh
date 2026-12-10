@@ -146,3 +146,10 @@ def test_audit_order_and_filter(db):
     assert isinstance(run1[0], AuditRow)
     assert datetime.fromisoformat(run1[0].at).tzinfo is not None
     assert len(db.audit_rows(limit=2)) == 2
+
+
+def test_schema_version_2_reserved():
+    """Şema 2 geliştirmede kullanıldı (aynı sütunlar); sonraki gerçek göç 3 olmalı."""
+    from app.web import webdb
+    assert len(webdb._MIGRATIONS) == 1 or webdb._MIGRATIONS[1] is webdb._reserved_v2
+    webdb._reserved_v2(None)  # işlem yapmaz

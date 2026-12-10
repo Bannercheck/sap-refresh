@@ -6,8 +6,10 @@
 # güncelleme ve geri dönüşte korunması) -> arayüzden güncelleme isteği (--apply-request: ek
 # alanlı/bozuk/sembolik bağ istek, sembolik bağ ve sonradan değiştirilmiş paket reddi, geçerli
 # istek, bozuk paketle geri dönüş; her durumda istek ve paket silinir, sonuç yazılır) ->
-# kaldırma -> eski sürümden (393bf10, birimsiz) sahte systemctl ile yükseltme: birimler ve işaret
-# kendiliğinden kurulur, --rollback'te kaldırılır, eski güncelleyicinin geri dönüşünde etkisizdir. Parola rastgele
+# kaldırma -> eski sürümden (393bf10, birimsiz) sahte systemctl ile yükseltme: arayüzden güncelleme
+# varsayılan kapalı; --web-update birimleri kurar; tercih güncellemede ve geri dönüşte korunur;
+# birimleri bilmeyen sürüme --rollback'te kaldırılır; --no-web-update kaldırır; kapalıyken
+# --apply-request reddeder. Parola rastgele
 # üretilir ve hiçbir yere yazdırılmaz.
 #
 #   scripts/package_e2e.sh            # geçici dizin: $TMPDIR altında, sonda silinir
@@ -342,9 +344,11 @@ request() {
     "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$sha" "$sha" "${2:-}" > "$UPDDIR/request.json"
   echo "$sha"
 }
+# Bu kök --no-systemd kurulu (arayüzden güncelleme kapalı); root tarafı akışını sınamak için
+# açık kurulum ortam değişkeniyle taklit edilir (birimlerle açma aşağıda, sahte systemctl ile).
 apply_req() {  # apply_req <ad> -> çıkış kodu $ARC, çıktı $WORK/<ad>.out
   ARC=0
-  "$UPD" --root "$R" --no-systemd --apply-request >"$WORK/$1.out" 2>&1 || ARC=$?
+  SAP_REFRESH_WEB_UPDATE=${WEB_ON-1} "$UPD" --root "$R" --no-systemd --apply-request >"$WORK/$1.out" 2>&1 || ARC=$?
   sed 's/^/  /' "$WORK/$1.out" | tail -n 6
 }
 result_field() { "$PYI" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$UPDDIR/result.json" "$1"; }
@@ -360,6 +364,18 @@ expect_result() {  # expect_result <durum> <ileti parçası>
 }
 VR="$V2.istek"
 PKGR=$(repack "$PKG2" "$V2" "$VR" "$WORK/istek")
+
+step "istek: kurulumda kapalıyken (conf WEB_UPDATE=0) red, istek ve paket silinir"
+request "$PKGR" >/dev/null
+WEB_ON=0 apply_req kapali
+((ARC != 0)) || fail "kapalı kurulumda istek kabul edildi"
+expect_result reddedildi "bu kurulumda kapalı"
+
+step "istek: request.json dizin → red, kaldırılır (sonsuz tetiklenme yok)"
+mkdir -p "$UPDDIR/request.json/alt"
+apply_req dizinistek
+((ARC != 0)) || fail "dizin olan istek kabul edildi"
+expect_result reddedildi "normal dosya değil"
 
 step "istek: ek alanlı istek reddi (paket ve istek silinir)"
 request "$PKGR" ',"ek":"x"' >/dev/null
@@ -480,23 +496,43 @@ wait_version "$VO" || fail "eski sürüm ($VO) ayakta değil"
 [[ ! -e $UNITS2/sap-refresh-updater.path ]] || fail "eski kurulumda updater birimi var"
 echo "eski kurulum ayakta: $VO (birimsiz)"
 
-step "eski güncelleyiciyle yükseltme $VO -> $V1: birimler ve işaret kendiliğinden kurulur"
+units_on() {  # birimler kurulu, doğru ve etkin
+  [[ -f $UNITS2/sap-refresh-updater.path && -f $UNITS2/sap-refresh-updater.service ]] || fail "updater birimleri yok"
+  grep -qx "PathExists=$R2/var/lib/sap-refresh/data/updates/request.json" "$UNITS2/sap-refresh-updater.path" \
+    || fail "path biriminde istek yolu yanlış"
+  grep -qx "ExecStart=$UPD2 --apply-request" "$UNITS2/sap-refresh-updater.service" || fail "updater ExecStart yanlış"
+  grep -qx "ConditionPathExists=$R2/opt/sap-refresh/current/sap-refresh-updater.service" "$UNITS2/sap-refresh-updater.service" \
+    || fail "updater koşulu yok"
+  grep -qx "systemctl enable --now sap-refresh-updater.path" "$FAKELOG" || fail "sap-refresh-updater.path etkinleştirilmedi"
+  # shellcheck disable=SC2016  # $ bilerek düz metin
+  grep -qx ': "${SAP_REFRESH_WEB_UPDATE:=1}"' "$CONF2" || fail "conf'ta WEB_UPDATE=1 yok"
+}
+units_off() {
+  [[ ! -e $UNITS2/sap-refresh-updater.path && ! -e $UNITS2/sap-refresh-updater.service ]] || fail "updater birimleri duruyor"
+  # shellcheck disable=SC2016  # $ bilerek düz metin
+  grep -qx ': "${SAP_REFRESH_WEB_UPDATE:=0}"' "$CONF2" || fail "conf'ta WEB_UPDATE=0 yok"
+}
+INST2() { PATH="$FAKEBIN:$PATH" "$R2/opt/sap-refresh/current/install.sh" --root "$R2" --no-user "$@" </dev/null; }
+V1R="$V1.r"; PKG1R=$(repack "$PKG1" "$V1" "$V1R" "$WORK/r1")
+V1S="$V1.s"; PKG1S=$(repack "$PKG1" "$V1" "$V1S" "$WORK/s1")
+
+step "eski güncelleyiciyle yükseltme $VO -> $V1: arayüzden güncelleme VARSAYILAN KAPALI"
+: > "$FAKELOG"
 PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" "$PKG1" >"$WORK/yukselt.out" 2>&1 \
   || { cat "$WORK/yukselt.out"; fail "eski güncelleyiciyle yükseltme başarısız"; }
 wait_version "$V1" || fail "yükseltme sonrası $V1 değil"
-[[ -f $UNITS2/sap-refresh-updater.path && -f $UNITS2/sap-refresh-updater.service ]] || fail "updater birimleri kurulmadı"
-grep -qx "PathExists=$R2/var/lib/sap-refresh/data/updates/request.json" "$UNITS2/sap-refresh-updater.path" \
-  || fail "path biriminde istek yolu yanlış"
-grep -qx "ExecStart=$UPD2 --apply-request" "$UNITS2/sap-refresh-updater.service" || fail "updater ExecStart yanlış"
-grep -qx "ConditionPathExists=$R2/opt/sap-refresh/current/sap-refresh-updater.service" "$UNITS2/sap-refresh-updater.service" \
-  || fail "updater koşulu yok"
-[[ -f $R2/opt/sap-refresh/current/sap-refresh-updater.service ]] || fail "koşul dosyası yeni sürümde yok"
-grep -qx "systemctl enable --now sap-refresh-updater.path" "$FAKELOG" || fail "sap-refresh-updater.path etkinleştirilmedi"
-# shellcheck disable=SC2016  # $ bilerek düz metin
-grep -qx ': "${SAP_REFRESH_WEB_UPDATE:=1}"' "$CONF2" || fail "conf'ta WEB_UPDATE=1 yok"
+units_off
+grep -q "arayüzden güncelleme kapalı; açmak için: install.sh --web-update" "$WORK/yukselt.out" || fail "kapalı bilgisi yazılmadı"
 [[ $(stat -c %a "$R2/var/lib/sap-refresh/data/updates") == 700 ]] || fail "istek dizini 700 değil"
 grep -q "SAP_REFRESH_CONF='$CONF2'" "$SR2" || fail "sarmalayıcı conf yolunu vermiyor"
-echo "birimler yazıldı ve etkinleştirildi; conf işareti 1; istek dizini 700"
+echo "birim yok; conf işareti 0; istek dizini 700"
+
+step "install.sh --web-update: birimler kurulur ve etkinleşir"
+: > "$FAKELOG"
+INST2 --web-update >"$WORK/web-ac.out" 2>&1 || { cat "$WORK/web-ac.out"; fail "--web-update başarısız"; }
+units_on
+grep -q "arayüzden güncelleme AÇIK" "$WORK/web-ac.out" || fail "açık bilgisi yazılmadı"
+echo "birimler yazıldı ve etkinleştirildi; conf işareti 1"
 
 step "yeni sürümde kullanıcı ekle ve kapat (şema sürümü artmamalı)"
 PW=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)
@@ -518,7 +554,7 @@ cmp -s "$UPD2" "$R2/opt/sap-refresh/releases/$VO/sap-refresh-update" || fail "g�
 echo "eski sürüm sağlıklı ve kullanıcıları görüyor (Kapalı durumu eski sürümde uygulanmaz)"
 echo "birimler durduruldu ve kaldırıldı; conf ve güncelleyici $VO sürümünün"
 
-step "eski güncelleyiciyle başarısız yükseltme: eski güncelleyici geri döner"
+step "eski güncelleyiciyle başarısız yükseltme: eski güncelleyici geri döner, birim kalmaz"
 VB1="$V1.bozuk"
 B1=$WORK/bozuk1
 mkdir -p "$B1"
@@ -533,13 +569,51 @@ PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --sha256 "$(sha256sum "$PKGB1" | awk 
   >"$WORK/yukselt-bozuk.out" 2>&1 || rc=$?
 ((rc != 0)) || fail "bozuk paket kabul edildi"
 wait_version "$VO" || fail "eski güncelleyicinin geri dönüşünden sonra $VO değil"
-[[ ! -e $R2/opt/sap-refresh/current/sap-refresh-updater.service ]] || fail "koşul dosyası geri dönüşte duruyor"
-if [[ -e $UNITS2/sap-refresh-updater.path ]]; then
-  echo "bilinen artık: eski güncelleyici yeni birimleri kaldırmaz; ConditionPathExists ile etkisiz (kurulu sürümde koşul dosyası yok)"
-fi
+[[ ! -e $UNITS2/sap-refresh-updater.path ]] || fail "varsayılan kapalıyken birim kaldı"
 ! grep -q "SAP_REFRESH_WEB_UPDATE" "$CONF2" || fail "geri dönüşten sonra conf'ta WEB_UPDATE kaldı"
+echo "eski sürüm ayakta; birim yok; conf eski"
+
+step "tercih yokken yeniden yükseltme ($VO -> $V1R) kapalı; --web-update; güncelleme ($V1R -> $V1S) tercihi korur"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" "$PKG1R" >"$WORK/yukselt2.out" 2>&1 \
+  || { cat "$WORK/yukselt2.out"; fail "yeniden yükseltme başarısız"; }
+wait_version "$V1R" || fail "$V1R ayakta değil"
+units_off
+: > "$FAKELOG"
+INST2 --web-update >/dev/null 2>&1 || fail "--web-update başarısız"
+units_on
+: > "$FAKELOG"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" "$PKG1S" >"$WORK/yukselt3.out" 2>&1 \
+  || { cat "$WORK/yukselt3.out"; fail "$V1S güncellemesi başarısız"; }
+wait_version "$V1S" || fail "$V1S ayakta değil"
+units_on
+: > "$FAKELOG"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --rollback >"$WORK/geri3.out" 2>&1 || fail "$V1R'ye geri dönüş başarısız"
+wait_version "$V1R" || fail "$V1R ayakta değil"
+units_on
+echo "açık tercih güncellemede ve geri dönüşte korundu"
+
+step "install.sh --no-web-update: birimler durur ve kalkar, bekleyen istek/paket silinir; root tarafı reddeder"
+UPDDIR2=$R2/var/lib/sap-refresh/data/updates
+echo '{}' > "$UPDDIR2/request.json"
+cp "$PKG1R" "$UPDDIR2/$(printf 'a%.0s' {1..64}).tar.gz"
+: > "$FAKELOG"
+INST2 --no-web-update >/dev/null 2>&1 || fail "--no-web-update başarısız"
+units_off
+grep -qx "systemctl disable --now sap-refresh-updater.path" "$FAKELOG" || fail "path birimi durdurulmadı"
+[[ -z $(ls -A "$UPDDIR2") ]] || fail "bekleyen istek/paket silinmedi: $(ls -A "$UPDDIR2")"
+INST2 >/dev/null 2>&1 || fail "seçeneksiz yeniden kurulum başarısız"
+units_off
+sha=$(sha256sum "$PKG1S" | awk '{print $1}')
+cp "$PKG1S" "$UPDDIR2/$sha.tar.gz"
+printf '{"format":1,"id":"%s","package":"%s.tar.gz","sha256":"%s","user":"e2e","time":"2026-12-10T10:00:00Z"}\n' \
+  "$(printf 'b%.0s' {1..32})" "$sha" "$sha" > "$UPDDIR2/request.json"
+rc=0
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --apply-request >"$WORK/kapali2.out" 2>&1 || rc=$?
+((rc != 0)) && grep -q "bu kurulumda kapalı" "$WORK/kapali2.out" || fail "kapalı kurulumda istek reddedilmedi"
+[[ -z $(find "$UPDDIR2" -maxdepth 1 \( -name request.json -o -name '*.tar.gz' \)) ]] || fail "reddedilen istek/paket silinmedi"
+wait_version "$V1R" || fail "red sonrası $V1R ayakta değil"
 stop_server
-echo "eski sürüm ayakta; birimler (kaldıysa) etkisiz; conf eski"
+echo "kapatıldı; seçeneksiz kurulum kapalı tercihi korudu; root tarafı isteği reddedip sildi"
 
 echo
 echo "UÇTAN UCA: TAMAM"

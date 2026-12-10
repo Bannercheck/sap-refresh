@@ -82,7 +82,13 @@ def _downgrade_dev_version(conn: sqlite3.Connection) -> None:
         conn.commit()
 
 
-# Sürüm 1: ilk şema. Yeni geçişler listenin sonuna eklenir.
+def _reserved_v2(conn) -> None:
+    """Şema sürümü 2 AYRILMIŞTIR: geliştirmede kısa süre (yukarıdaki sütunlarla) kullanıldı ve
+    _downgrade_dev_version onu 1'e indirir. Sonraki gerçek göç 3 olmalı: listeye önce bu işlevi
+    (işlem yapmaz), sonra göçü ekleyin (tests/test_webdb.py denetler)."""
+
+
+# Sürüm 1: ilk şema. Yeni geçişler listenin sonuna eklenir (sürüm 2 ayrılmış: _reserved_v2).
 _MIGRATIONS = [script(_SCHEMA)]
 
 _USER_COLS = "name, locked_until, active, must_change, last_login, created_at"

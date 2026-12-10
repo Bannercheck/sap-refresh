@@ -106,6 +106,8 @@ def test_unavailable_shows_command(paths):  # noqa: F811
     c = mk(paths)
     t = c.get("/admin/update").text
     assert "sap-refresh-update" in t and 'name="package"' not in t
+    assert "Arayüzden güncelleme bu kurulumda kapalı" in t and "install.sh --web-update" in t
+    assert "Kurulu sürüm" in t
     r = c.post("/admin/update", data={"csrf": csrf_of(c)}, files={"package": ("a", PKG)})
     assert r.status_code == 409 and files(paths) == []
 
@@ -210,3 +212,53 @@ def test_request_line_strict():
     line = upd._request_line("b" * 32, SHA, "ayse", datetime(2026, 1, 2, 3, 4, 5,
                                                               tzinfo=timezone.utc))
     assert REQ_RE.fullmatch(line)
+
+
+# --- inceleme düzeltmeleri ---
+
+def test_startup_cleans_partial_files(paths, conf, prefix):  # noqa: F811
+    d = upd.updates_dir(paths.data)
+    for name in (".upload-abc", ".request-abc", ".result-abc"):
+        (d / name).write_text("x")
+    (d / "last_result.json").write_text("{}")
+    mk(paths, conf, prefix)
+    assert files(paths) == ["last_result.json"]
+
+
+def test_link_error_cleans_package(auth, paths, monkeypatch):  # noqa: F811
+    def boom(*a, **k):
+        raise PermissionError("yok")
+    monkeypatch.setattr(upd.os, "link", boom)
+    r = upload(auth)
+    assert r.status_code == 500 and "yazılamadı" in r.text
+    assert files(paths) == []
+
+
+def test_malformed_multipart_400(auth, paths):  # noqa: F811
+    csrf = csrf_of(auth)
+    body = (f'--b\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{csrf}\r\n'
+            '--b\r\nBad Header Line\r\n\r\nx\r\n--b--\r\n').encode()
+    r = auth.post("/admin/update", content=body,
+                  headers={"Content-Type": "multipart/form-data; boundary=b"})
+    assert r.status_code == 400 and "Form biçimi bozuk" in r.text
+    assert files(paths) == []
+
+
+def test_receive_time_limit(tmp_path):
+    import asyncio
+
+    async def slow():
+        yield (b'--b\r\nContent-Disposition: form-data; name="package"; filename="a"\r\n\r\n'
+               b"abc")
+        await asyncio.sleep(5)
+        yield b"\r\n--b--\r\n"
+
+    async def ok(fields):
+        return None
+
+    async def run():
+        return await upd.receive(slow(), "multipart/form-data; boundary=b", tmp_path, ok,
+                                 time_limit=0.2)
+    with pytest.raises(upd.UploadError) as e:
+        asyncio.run(run())
+    assert e.value.status == 408 and list(tmp_path.iterdir()) == []

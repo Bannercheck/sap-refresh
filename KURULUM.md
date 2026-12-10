@@ -127,30 +127,43 @@ dizinleri aynı ya da iç içe olamaz.
 dikkate alınmaz. Aynı makinede bir ters vekil (reverse proxy) kullanılırsa vekilin istekleri
 loopback'ten geldiği için `/healthz` sürümü dış isteklere de görünür.
 
-### Arayüzden güncelleme
+### Arayüzden güncelleme (varsayılan kapalı)
 
-systemd'li kurulumda (ve eski bir sürümden `sap-refresh-update` ile yükseltmede kendiliğinden)
-iki root birimi kurulur: `sap-refresh-updater.path` (`/var/lib/sap-refresh/data/updates/request.json`
-dosyasını izler, etkin) ve `sap-refresh-updater.service` (oneshot, root:
-`sap-refresh-update --apply-request`). conf'a `SAP_REFRESH_WEB_UPDATE=1` yazılır; `--no-systemd`
-kurulumda birimler kurulmaz ve Güncelleme sayfası komut satırı komutunu gösterir.
+Kurulumda **kapalı** gelir; Güncelleme sayfası komut satırı komutunu gösterir. Açmak (yalnızca
+systemd'li kurulumda) ve kapatmak için:
+
+```sh
+sudo /opt/sap-refresh/current/install.sh --web-update      # aç
+sudo /opt/sap-refresh/current/install.sh --no-web-update   # kapat
+```
+
+Tercih `sap-refresh.conf`'ta (`SAP_REFRESH_WEB_UPDATE`) kalıcıdır; `sap-refresh-update` ve
+`--rollback` korur (kapalı kurulum güncellemeyle kendiliğinden açılmaz; tercihi olmayan eski bir
+sürümden yükseltme kapalı başlar). Açıkken iki root birimi kurulur: `sap-refresh-updater.path`
+(`/var/lib/sap-refresh/data/updates/request.json` dosyasını izler) ve `sap-refresh-updater.service`
+(oneshot: `sap-refresh-update --apply-request`). Kapatınca birimler durdurulup kaldırılır ve
+bekleyen istek/paket silinir. Root tarafı da conf'ta kapalıysa isteği reddedip siler.
 
 Yönetim > Güncelleme'de paket, sha256 özeti ve parola girilir. Root tarafı istek ve pakete
 güvenmez: istek dizinindeki her dosya işlemi servis kullanıcısının yetkisiyle yapılır; istek tek
 satır, sabit alanlar (ek alan reddedilir); paket normal dosya olmalı (sembolik bağ reddedilir),
 root'a ait geçici dizine kopyalanır, boyut (300 MB) ve sha256 kopya üzerinde yeniden denetlenir,
-sonra yukarıdaki güncelleme akışı (yedek, sağlık denetimi, otomatik geri dönüş) çalışır. İstek ve
-yüklenen paket her durumda silinir; sonuç sayfada ve işlem kaydında görünür.
+sonra yukarıdaki güncelleme akışı (yedek, sağlık denetimi, otomatik geri dönüş) çalışır. Önce
+yüklenen paket, en son istek silinir; sonuç sayfada ve işlem kaydında görünür.
 
-**Risk:** rol yoktur; arayüze giriş yapabilen her kullanıcı güncelleme yükleyebilir. Güncelleme
-root olarak kurulduğundan bu, o kullanıcının sunucuda root yetkisiyle kod çalıştırabilmesi
-demektir. Paket imzalı değildir; özeti ayrı bir kanaldan doğrulayın ve kullanıcı listesini dar
-tutun. Özelliği kapatmak için: `sudo systemctl disable --now sap-refresh-updater.path`.
+**Risk:** rol yoktur; arayüze giriş yapabilen her kullanıcı güncelleme yükleyebilir ve güncelleme
+root olarak kurulur. **Parola denetimi yalnızca web tarafındadır; web süreci (`saprefresh`
+kullanıcısı) ele geçirilirse saldırgan parola bilmeden güncelleme isteği bırakıp root olabilir.
+Paket imzası doğrulanmaz.** Gerekmiyorsa kapalı tutun; açarsanız özeti ayrı bir kanaldan doğrulayın
+ve kullanıcı listesini dar tutun.
+
+**Kurtarma:** istek kaldırılamazsa (ör. `request.json` silinemeyen bir şeye dönüşmüşse) güncelleyici
+`sap-refresh-updater.path`'i durdurur ve günlüğe komutu yazar:
+`sudo rm -rf -- /var/lib/sap-refresh/data/updates/request.json && sudo systemctl start sap-refresh-updater.path`
+(günlük: `journalctl -u sap-refresh-updater.service`).
 
 Eski sürüme `--rollback` ile dönülürse ve o sürüm bu birimleri bilmiyorsa birimler durdurulup
-kaldırılır. Eski sürümün güncelleyicisi başarısız bir yükseltmeyi geri alırsa birimler dosya olarak
-kalabilir; kurulu sürümde `sap-refresh-updater.service` dosyası olmadığından
-(`ConditionPathExists`) çalışmazlar.
+kaldırılır. Birimler `ConditionPathExists` ile yalnızca onları bilen sürüm kuruluyken çalışır.
 
 ## Geri dönüş
 

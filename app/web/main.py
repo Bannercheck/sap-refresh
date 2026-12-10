@@ -423,6 +423,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.update_conf = update_conf or (Path(env_conf) if env_conf else None)
     app.state.install_prefix = install_prefix or (Path(env_prefix) if env_prefix else None)
     app.state.update_max_size = upd.MAX_SIZE
+    app.state.update_time_limit = upd.TIME_LIMIT
     app.state.update_lock = threading.Lock()
 
     def collect_update_result() -> None:
@@ -434,6 +435,10 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                                    u, action, None, detail))
         except (OSError, upd.UploadError):
             pass
+    try:
+        upd.clean_partial(upd.updates_dir(paths.data))
+    except (OSError, upd.UploadError):
+        pass
     collect_update_result()
 
     @app.middleware("http")
@@ -1173,8 +1178,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         """Çok parçalı gövde akışla okunur (`update_request.receive`); CSRF belirteci formda
         dosyadan önce gelir ve dosya yazılmadan önce denetlenir."""
         if not upd.available(app.state.update_conf):
-            return update_page(request, problems=["Arayüzden güncelleme bu kurulumda "
-                                                  "kullanılamıyor"], status_code=409)
+            return update_page(request, problems=["Arayüzden güncelleme bu kurulumda kapalı "
+                                                  "(install.sh --web-update)"], status_code=409)
         max_size = app.state.update_max_size
         try:
             declared = int(request.headers.get("content-length", "0"))
@@ -1212,7 +1217,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
                                           "password")
 
             upload = await upd.receive(request.stream(), request.headers.get("content-type", ""),
-                                       d, before_file, max_size)
+                                       d, before_file, max_size,
+                                       app.state.update_time_limit)
             sha = upd.normalize_sha(upload.fields.get("sha256", "")) or ""
             upd.place_request(d, upload, sha, user, app.state.now())
         except upd.UploadError as exc:

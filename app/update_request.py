@@ -13,22 +13,27 @@ Root tarafı bu dosyaların hiçbirine güvenmez: isteği katı biçimde ayrış
 dizinine kopyalar ve özeti kopya üzerinde yeniden hesaplar.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
+from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
 MAX_SIZE = 300 * 1024 * 1024
 MAX_FIELD = 1024          # dosya dışı alan başına bayt
 MAX_PARTS = 8
+TIME_LIMIT = 10 * 60      # saniye: yüklemenin tamamı (yavaş/duran istemci bağlantıyı tutmasın)
+PARTIAL_PREFIXES = (".upload-", ".request-", ".result-")
 CHUNK_OVERHEAD = 64 * 1024  # çok parçalı gövdenin başlıkları ve alanları için pay
 DIRNAME = "updates"
 REQUEST = "request.json"
@@ -72,6 +77,17 @@ def updates_dir(data: Path) -> Path:
     return d
 
 
+def clean_partial(directory: Path) -> None:
+    """Açılışta: yarım kalan yükleme, istek ve sonuç geçici dosyaları silinir (bu süreçte henüz
+    yükleme yokken çağrılır)."""
+    for entry in os.scandir(directory):
+        if entry.name.startswith(PARTIAL_PREFIXES):
+            try:
+                os.unlink(entry.path)
+            except IsADirectoryError:
+                pass
+
+
 def normalize_sha(value: str) -> str | None:
     v = value.strip().lower()
     return v if SHA_RE.fullmatch(v) else None
@@ -83,12 +99,12 @@ def _open_new(path: Path) -> int:
 
 async def receive(stream: AsyncIterator[bytes], content_type: str, directory: Path,
                   before_file: Callable[[dict[str, str]], Awaitable[None]],
-                  max_size: int = MAX_SIZE) -> Upload:
+                  max_size: int = MAX_SIZE, time_limit: float = TIME_LIMIT) -> Upload:
     """Çok parçalı gövdeyi akış halinde ayrıştırır. Dosya dışı alanlar (csrf, sha256,
     password) dosyadan ÖNCE gelmelidir: dosya başlarken `before_file(alanlar)` çağrılır
     (CSRF, parola, süren çalıştırma, bekleyen istek denetimi) ve hata verirse tek bayt
     yazılmadan durulur. Dosya `directory` içine rastgele adlı geçici dosyaya yazılır; hata
-    olursa silinir."""
+    olursa silinir. Yüklemenin tamamı `time_limit` saniyeyi aşarsa (duran istemci dahil) 408."""
     ctype, params = parse_options_header(content_type or "")
     boundary = params.get(b"boundary")
     if ctype != b"multipart/form-data" or not boundary:
@@ -113,12 +129,26 @@ async def receive(stream: AsyncIterator[bytes], content_type: str, directory: Pa
     headers: dict[bytes, bytes] = {}
     kind = ""
     buf = bytearray()
+    deadline = time.monotonic() + time_limit
+    chunks = stream.__aiter__()
     try:
-        async for chunk in stream:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise UploadError("Yükleme çok uzun sürdü; yeniden deneyin", 408)
+            try:
+                chunk = await asyncio.wait_for(chunks.__anext__(), remaining)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                raise UploadError("Yükleme çok uzun sürdü; yeniden deneyin", 408) from None
             total += len(chunk)
             if total > max_size + CHUNK_OVERHEAD:
                 raise UploadError(f"Paket çok büyük (en çok {max_size // (1024 * 1024)} MB)", 413)
-            parser.write(chunk)
+            try:
+                parser.write(chunk)
+            except MultipartParseError:
+                raise UploadError("Form biçimi bozuk", 400) from None
             for ev, data in events:
                 if ev == "begin":
                     parts += 1
@@ -162,7 +192,10 @@ async def receive(stream: AsyncIterator[bytes], content_type: str, directory: Pa
                 elif ev == "end" and kind == "field":
                     fields[name.decode("latin-1")] = buf.decode("utf-8", "replace")
             events.clear()
-        parser.finalize()
+        try:
+            parser.finalize()
+        except MultipartParseError:
+            raise UploadError("Form biçimi bozuk", 400) from None
         if not seen_file or fd is None:
             raise UploadError("Paket dosyası seçin", 422, "package")
         if size == 0:
@@ -209,6 +242,9 @@ def place_request(directory: Path, upload: Upload, expected_sha: str, user: str,
     except FileExistsError:
         target.unlink(missing_ok=True)
         raise UploadError("Bekleyen bir güncelleme isteği var; sonucunu bekleyin", 409) from None
+    except OSError as exc:
+        target.unlink(missing_ok=True)
+        raise UploadError(f"Güncelleme isteği yazılamadı: {exc.strerror or exc}", 500) from None
     finally:
         tmp.unlink(missing_ok=True)
     return req_id
