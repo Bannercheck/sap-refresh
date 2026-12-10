@@ -116,22 +116,22 @@ def test_start_creates_run_and_audits(auth, paths, db):  # noqa: F811
 
 
 def test_runs_page_has_start_form(auth):
-    html = auth.get("/").text
+    html = auth.get("/runs").text
     assert 'action="/runs"' in html and 'name="sid"' in html and 'value="XYZ"' in html
 
 
 def test_start_unknown_sid_shows_banner_once(auth, paths):  # noqa: F811
     r = post(auth, "/runs", sid="ABC")
-    assert r.status_code == 303 and r.headers["location"] == "/"
-    first = auth.get("/").text
+    assert r.status_code == 303 and r.headers["location"] == "/runs"
+    first = auth.get("/runs").text
     assert "ABC" in alert(first)
     assert open_store(paths).list_runs() == []
-    assert "ABC" not in alert(auth.get("/").text)   # tek kullanımlık
+    assert "ABC" not in alert(auth.get("/runs").text)   # tek kullanımlık
 
 
 def test_start_flash_escaped(auth):
     post(auth, "/runs", sid="<b>x</b>")
-    html = auth.get("/").text
+    html = auth.get("/runs").text
     assert "<b>x</b>" not in html and "&lt;b&gt;x&lt;/b&gt;" in alert(html)
 
 

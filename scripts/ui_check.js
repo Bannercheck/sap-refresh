@@ -86,7 +86,7 @@ function audit() {
     if (el.id) s += `#${el.id}`;
     const cls = (el.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean);
     if (cls.length) s += "." + cls.slice(0, 2).join(".");
-    const text = (el.innerText || el.value || el.getAttribute("aria-label") || "").trim()
+    const text = String(el.innerText || el.value || el.getAttribute("aria-label") || "").trim()
       .replace(/\s+/g, " ").slice(0, 40);
     return text ? `${s} "${text}"` : s;
   };
@@ -233,16 +233,23 @@ async function main() {
   const port2 = await freePort();
   const base2 = `http://127.0.0.1:${port2}`;
   const server2 = startServer(path.join(tmp, "demo-catalog"), port2, ["--catalog-only"]);
+  // Dashboard'un boş hali: hiç çalıştırması olmayan üçüncü demo sunucu.
+  const port3 = await freePort();
+  const base3 = `http://127.0.0.1:${port3}`;
+  const server3 = startServer(path.join(tmp, "demo-empty"), port3, ["--empty"]);
   let browser;
   let violations = 0;
   try {
     const demo = await seeded;
     const demo2 = await server2.seeded;
+    const demo3 = await server3.seeded;
     await waitHttp(`${base}/login`, 30000);
     await waitHttp(`${base2}/login`, 30000);
+    await waitHttp(`${base3}/login`, 30000);
     const r = demo.runs;
     const pages = [
-      ["runs", "/"],
+      ["dashboard-running", "/"],
+      ["runs", "/runs"],
       ["run-waiting", `/runs/${r.waiting}`],
       ["run-failed", `/runs/${r.failed}`],
       ["run-restore", `/runs/${r.restore}`],
@@ -341,6 +348,14 @@ async function main() {
         await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
           page.click("form[action='/catalog/steps/rfc_export/disable'] button[type=submit]")]);
         await check("catalog-dependency-error", null, 422);
+        // Dashboard dolu, süren çalıştırma yok (yalnızca tamamlanmış çalıştırma).
+        await checkWithDetails("dashboard-done", `${base2}/`);
+        // Dashboard boş: hiç çalıştırma yok (üçüncü sunucu).
+        await page.goto(`${base3}/login`, { waitUntil: "networkidle" });
+        await page.fill("#username", demo3.user);
+        await page.fill("#password", demo3.password);
+        await Promise.all([page.waitForURL(`${base3}/`), page.click("button[type=submit]")]);
+        await checkWithDetails("dashboard-empty", `${base3}/`);
         await ctx.close();
       }
     }
@@ -348,6 +363,7 @@ async function main() {
     if (browser) await browser.close();
     child.kill("SIGTERM");
     server2.child.kill("SIGTERM");
+    server3.child.kill("SIGTERM");
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log(`\n${violations} ihlal; ekran görüntüleri: ${args.out}`);

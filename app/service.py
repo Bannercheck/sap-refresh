@@ -99,11 +99,16 @@ def load_system_for(paths: Paths, sid: str) -> System:
     return system
 
 
+def load_catalog_merged(paths: Paths) -> catalog_local.Merged:
+    """Birleşik katalog ve adım kaynakları (sürüm / yerel). Hata: CatalogError."""
+    base = load_catalog(Path(paths.catalog))
+    return catalog_local.merge_checked(base, catalog_local.read_local(paths.local_catalog))
+
+
 def load_catalog_full(paths: Paths) -> list[StepDef]:
     """Birleşik katalog: sürüm kataloğu (`steps/`) + yerel katman. CLI ve web hep bunu kullanır;
     yerel dosya yoksa sürüm kataloğunun aynısıdır. Hata: CatalogError."""
-    base = load_catalog(Path(paths.catalog))
-    return catalog_local.merge_checked(base, catalog_local.read_local(paths.local_catalog)).steps
+    return load_catalog_merged(paths).steps
 
 
 def load_catalog_safe(paths: Paths) -> tuple[list[StepDef], str | None]:

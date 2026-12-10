@@ -25,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
 from app import catalog_local as cl
+from app import dashboard, rfcsdk
 from app.connect import UNREADABLE, ConnectError, Connector, hana_input_errors
 from app.engine.catalog import ID_RE, PHASES, CatalogError, check_dependencies, load_catalog
 from app.engine.engine import LOCKED, Engine, EngineError
@@ -122,8 +123,19 @@ def _fmt_time(value: str | None) -> str:
         return value
 
 
+def _fmt_short(value: str | None) -> str:
+    """Dar kartlar için: dakika duyarlıklı UTC zaman."""
+    if not value:
+        return "-"
+    try:
+        return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return value
+
+
 templates = Jinja2Templates(directory=_HERE / "templates")
 templates.env.filters["fmt_time"] = _fmt_time
+templates.env.filters["fmt_short"] = _fmt_short
 templates.env.globals.update(state_names=STATE_NAMES, phase_names=PHASE_NAMES,
                              step_status_names=STEP_STATUS_NAMES, run_states=RUN_STATES,
                              action_names=ACTION_NAMES, advanceable=ADVANCEABLE,
@@ -356,7 +368,8 @@ def _diff_tables(diff: dict) -> list[dict]:
 
 def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRunner,
                secure_cookies: bool = True, now: Callable[[], datetime] = _utcnow,
-               connector: Connector | None = None) -> FastAPI:
+               connector: Connector | None = None,
+               rfcsdk_detector: rfcsdk.CachedDetector | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     Path(paths.data).mkdir(parents=True, exist_ok=True)
     runner_factory = with_known_hosts(runner_factory, paths)
@@ -373,6 +386,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.notice = FlashStore()  # tek kullanımlık başarı bandı
     app.state.caution = FlashStore()  # tek kullanımlık uyarı bandı
     app.state.limiter = RateLimiter(CONNECT_LIMIT, CONNECT_WINDOW)
+    # RFC SDK denetimi alt süreç başlatır: sonuç CACHE_SECONDS bellekte tutulur.
+    app.state.rfcsdk = rfcsdk_detector or rfcsdk.CachedDetector()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -456,6 +471,14 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     # --- görüntüleme ---
 
     @app.get("/")
+    def dashboard_page(request: Request, user: str = Depends(require_user)):
+        ctx = dashboard.collect(paths, app.state.store, app.state.webdb,
+                                app.state.rfcsdk.get())
+        ctx.update(title="Dashboard", type_names=cl.TYPE_NAMES,
+                   default_sdk_home=str(rfcsdk.DEFAULT_HOME))
+        return _render(request, "dashboard.html", ctx)
+
+    @app.get("/runs")
     def runs(request: Request, user: str = Depends(require_user)):
         db: WebDb = app.state.webdb
         items = [{"run": r, "starter": _starter(db, r.id)} for r in app.state.store.list_runs()]
@@ -583,7 +606,7 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
             run_id = build_engine(paths, sid).start()
         except (EngineError, ServiceError) as exc:
             flash(request, f"Çalıştırma başlatılamadı: {exc}")
-            return RedirectResponse("/", status_code=303)
+            return RedirectResponse("/runs", status_code=303)
         app.state.webdb.audit(user, "start", run_id, sid)
         return back(run_id)
 

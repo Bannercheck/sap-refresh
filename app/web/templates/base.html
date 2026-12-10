@@ -15,10 +15,12 @@
     <a class="brand" href="/">{{ icon("i-brand", "icon brand-icon") }}<span>SAP refresh</span></a>
     {% if user %}
     <nav class="site-nav" aria-label="Ana menü">
+      {%- set here = request.url.path %}
       <ul>
-        <li><a href="/">Çalıştırmalar</a></li>
-        <li><a href="/systems">Sistemler</a></li>
-        <li><a href="/catalog">Katalog</a></li>
+        {%- for href, label in [("/", "Dashboard"), ("/runs", "Çalıştırmalar"), ("/systems", "Sistemler"), ("/catalog", "Katalog")] %}
+        {%- set current = here == href if href == "/" else (here == href or here.startswith(href ~ "/")) %}
+        <li><a href="{{ href }}"{% if current %} aria-current="page"{% endif %}>{{ label }}</a></li>
+        {%- endfor %}
       </ul>
     </nav>
     <div class="session">
@@ -43,7 +45,7 @@
     {% block content %}
     <h1>{{ title }}</h1>
     {% if message %}<p>{{ message }}</p>{% endif %}
-    <p><a class="btn btn-ghost" href="/">{{ icon("i-back") }}<span>Çalıştırmalara dön</span></a></p>
+    <p><a class="btn btn-ghost" href="/runs">{{ icon("i-back") }}<span>Çalıştırmalara dön</span></a></p>
     {% endblock %}
   </main>
   {% if user %}<footer class="site-footer"><small>sürüm {{ app_version }}</small></footer>{% endif %}

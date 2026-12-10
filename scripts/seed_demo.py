@@ -7,6 +7,8 @@ Gerçek sistem gerekmez: komutlara sabit çıktı veren `FakeRunner` kullanılı
     python3 scripts/seed_demo.py --data <dizin> --port 8765   # üret ve 127.0.0.1'de sun
     python3 scripts/seed_demo.py --data <dizin> --catalog-only --port 8766
         # yalnızca tamamlanmış çalıştırma: Katalog ekranı kilitsiz (düzenlenebilir) görünür
+    python3 scripts/seed_demo.py --data <dizin> --empty --port 8767
+        # hiç çalıştırma yok: Dashboard'un boş hali
 
 Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}, "sid": "XYZ"}.
 """
@@ -113,7 +115,7 @@ LOCAL_CATALOG = catalog_local.LocalData(
                                    "Refresh başlıyor: kullanıcılara duyuru gönderin.", None)))
 
 
-def seed(data_dir: Path, catalog_only: bool = False) -> dict:
+def seed(data_dir: Path, catalog_only: bool = False, empty: bool = False) -> dict:
     """Veri dizinini sıfırdan kurar; demo kullanıcı ve çalıştırma numaralarını döner."""
     data_dir = data_dir.resolve()
     if data_dir.exists():
@@ -129,6 +131,8 @@ def seed(data_dir: Path, catalog_only: bool = False) -> dict:
     catalog_local.write_local(paths.local_catalog, LOCAL_CATALOG)
     demo = Demo(paths)
     runs: dict[str, int] = {}
+    if empty:
+        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
 
     # Tamamlanmış: bir manual adım atlanmış.
     state: dict = {}
@@ -184,8 +188,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, help="verilirse 127.0.0.1'de sunar")
     parser.add_argument("--catalog-only", action="store_true",
                         help="yalnızca tamamlanmış çalıştırma (Katalog ekranı kilitsiz)")
+    parser.add_argument("--empty", action="store_true",
+                        help="hiç çalıştırma yok (Dashboard'un boş hali)")
     args = parser.parse_args(argv)
-    result = seed(args.data, catalog_only=args.catalog_only)
+    result = seed(args.data, catalog_only=args.catalog_only, empty=args.empty)
     paths = result.pop("paths")
     print(json.dumps(result), flush=True)
     if args.port:
