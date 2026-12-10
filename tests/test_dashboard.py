@@ -41,6 +41,10 @@ def set_times(paths, run_id, step_id, phase, started, finished):
                   " step_id = ? AND phase = ?", (started, finished, run_id, step_id, phase))
 
 
+def group(d, phase):
+    return next(g for g in d["phases"] if g.phase == phase)
+
+
 def manual_id(paths) -> str:
     return next(s.id for s in load_catalog_full(paths) if s.type == "manual" and s.enabled
                 and "pre" in s.phases)
@@ -105,9 +109,10 @@ def test_empty_dashboard(paths):
     assert d["open_runs"] == [] and d["audit"] == []
     assert [s["sid"] for s in d["systems"]] == ["ABC", "XYZ"]
     assert all(s["run"] is None for s in d["systems"])
-    cards = [card for _, cs in d["phases"] for card in cs]
+    cards = [card for g in d["phases"] for card in g.cards]
     assert cards and all(card.stats is None for card in cards)
-    assert [ph for ph, _ in d["phases"]] == ["pre", "post", "check"]
+    assert [g.phase for g in d["phases"]] == ["pre", "post", "check"]
+    assert not any(g.acik_gelsin for g in d["phases"])   # hiç çalıştırma yok: hepsi kapalı
     assert d["catalog"]["error"] is None
     assert d["catalog"]["on"] + d["catalog"]["off"] == len(load_catalog_full(paths))
     assert d["sdk"] is SDK
@@ -162,7 +167,7 @@ def test_step_card_stats_and_segments(paths):
                   "2026-01-01T10:01:30+00:00")
         store.set_run_state(rid, "DONE")
     d = collect(paths)
-    card = next(c for c in dict(d["phases"])["pre"] if c.step.id == auto)
+    card = next(c for c in group(d, "pre").cards if c.step.id == auto)
     assert (card.stats.runs, card.stats.ok, card.stats.failed, card.stats.skipped) == (4, 2, 1, 1)
     assert card.stats.last_status == "skipped"
     assert card.avg == "1 dk 30 sn"
@@ -176,7 +181,7 @@ def test_manual_step_card_has_no_average(paths):
     rid = build_engine(paths, "XYZ").start()
     store.set_step(rid, man, "pre", "ok")
     set_times(paths, rid, man, "pre", "2026-01-01T10:00:00+00:00", "2026-01-01T12:00:00+00:00")
-    card = next(c for c in dict(collect(paths)["phases"])["pre"] if c.step.id == man)
+    card = next(c for c in group(collect(paths), "pre").cards if c.step.id == man)
     assert card.stats.ok == 1 and card.avg == ""
 
 
@@ -187,7 +192,7 @@ def test_removed_step_counted_but_no_card(paths):
     store.set_run_state(rid, "DONE")
     d = collect(paths)
     assert d["counts"].auto == 1
-    assert all(c.step.id != "eski_silinmis" for _, cs in d["phases"] for c in cs)
+    assert all(c.step.id != "eski_silinmis" for g in d["phases"] for c in g.cards)
 
 
 def test_no_per_run_queries(paths, monkeypatch):
@@ -210,7 +215,7 @@ def test_broken_catalog_still_renders_counts(paths):
     store.set_step(rid, "x", "pre", "ok")
     d = collect(paths)
     assert d["catalog"]["error"] and d["counts"].auto == 1
-    assert all(not cs for _, cs in d["phases"])
+    assert all(not g.cards for g in d["phases"])
 
 
 @pytest.mark.parametrize("counts,widths", [
@@ -231,3 +236,34 @@ def test_segment_widths(counts, widths):
 ])
 def test_duration_text(seconds, text):
     assert dashboard.duration(seconds) == text
+
+
+# --- faz özetleri (açılır-kapanır fazlar) ---
+
+def test_phase_summary_counts_and_open_flag(paths):
+    store = open_store(paths)
+    catalog = load_catalog_full(paths)
+    auto, man = auto_id(paths), manual_id(paths)
+    done = build_engine(paths, "XYZ").start()
+    store.set_step(done, auto, "pre", "ok")
+    store.set_run_state(done, "DONE")
+    d = collect(paths)
+    for g in d["phases"]:
+        steps = [s for s in catalog if g.phase in s.phases]
+        assert g.total == len(steps) == len(g.cards)
+        assert (g.on, g.off) == (sum(s.enabled for s in steps), sum(not s.enabled for s in steps))
+        assert g.failed == 0 and not g.acik_gelsin   # yalnızca tamamlanmış geçmiş: kapalı
+    run = build_engine(paths, "ABC").start()
+    store.set_step(run, auto, "pre", "failed")
+    d = collect(paths)
+    assert group(d, "pre").failed == 1 and group(d, "pre").acik_gelsin
+    assert not group(d, "post").acik_gelsin and not group(d, "check").acik_gelsin
+    store.set_step(run, auto, "pre", "skipped", "neden")
+    store.set_step(run, man, "pre", "waiting")
+    d = collect(paths)
+    assert group(d, "pre").failed == 0 and group(d, "pre").acik_gelsin   # bekleyen adım
+    store.set_step(run, man, "pre", "ok")
+    post = next(s.id for s in catalog if s.enabled and "post" in s.phases)
+    store.set_step(run, post, "post", "running")
+    d = collect(paths)
+    assert not group(d, "pre").acik_gelsin and group(d, "post").acik_gelsin

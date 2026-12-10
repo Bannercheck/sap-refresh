@@ -48,6 +48,18 @@ class StepCard:
     avg: str
 
 
+@dataclass(frozen=True)
+class PhaseGroup:
+    """Dashboard'da açılır-kapanır bir faz: kartlar ve kapalıyken de görünen özet."""
+    phase: str
+    cards: list[StepCard]
+    total: int
+    on: int
+    off: int
+    failed: int          # şu an başarısız adım satırı
+    acik_gelsin: bool    # şu an başarısız ya da bekleyen (waiting/running) adım varsa açık gelir
+
+
 def segments(counts: dict[str, int]) -> list[Segment]:
     """Sıfır olmayan sayılar için genişlikler: toplam 100, her biri en az bir basamak (en büyük
     kalan yöntemi)."""
@@ -147,7 +159,14 @@ def collect(paths: Paths, store: Store, webdb: WebDb, sdk) -> dict:
                 if st else [],
                 # Elle adımda süre insanın bekleme süresidir: gösterilmez.
                 avg=duration(st.avg_seconds) if st and step.type != "manual" else ""))
-        phases.append((ph, cards))
+        stats = [c.stats for c in cards if c.stats]
+        failed = sum(st.failed for st in stats)
+        pending = sum(st.waiting + st.running for st in stats)
+        phases.append(PhaseGroup(
+            phase=ph, cards=cards, total=len(cards),
+            on=sum(1 for c in cards if c.step.enabled),
+            off=sum(1 for c in cards if not c.step.enabled),
+            failed=failed, acik_gelsin=bool(failed or pending)))
 
     latest: dict[str, object] = {}
     for run in runs:

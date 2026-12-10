@@ -98,12 +98,17 @@
     {% if catalog.error %}
     <p class="note">{{ icon("i-warn") }}<span>Katalog yüklenemedi; adım kartları gösterilemiyor: {{ catalog.error }}</span></p>
     {% endif %}
-    {% for ph, cards in phases %}
-    {% if cards %}
-    <section class="panel step-phase" aria-labelledby="ph-{{ ph }}">
-      <h3 id="ph-{{ ph }}">{{ phase_names[ph] }} <span class="count">{{ cards|length }} adım</span></h3>
+    {% for g in phases %}
+    {% if g.cards %}
+    <details class="panel step-phase"{% if g.acik_gelsin %} open{% endif %}>
+      <summary class="phase-summary">
+        <span class="phase-summary-title"><span class="phase-summary-name">{{ phase_names[g.phase] }}</span> <span class="count">{{ g.total }} adım</span></span>
+        <span class="phase-summary-meta"><span class="num">{{ g.on }}</span> açık, <span class="num">{{ g.off }}</span> kapalı</span>
+        {%- if g.failed %} <span class="badge badge-failed">{{ icon("st-failed") }}<span><span class="num">{{ g.failed }}</span> şu an başarısız</span></span>{% endif %}
+        {{ icon("i-chevron", "icon phase-chevron") }}
+      </summary>
       <ul class="step-cards">
-        {% for card in cards %}
+        {% for card in g.cards %}
         {% set s = card.stats %}
         <li class="step-card{% if not card.step.enabled %} step-card-off{% endif %}">
           <h4 class="step-card-title">{{ card.step.title }}</h4>
@@ -132,7 +137,7 @@
         </li>
         {% endfor %}
       </ul>
-    </section>
+    </details>
     {% endif %}
     {% endfor %}
   </section>

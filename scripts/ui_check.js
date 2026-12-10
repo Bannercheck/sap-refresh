@@ -248,6 +248,7 @@ async function main() {
     await waitHttp(`${base3}/login`, 30000);
     const r = demo.runs;
     const pages = [
+      // Dashboard fazları <details>: checkWithDetails kapalı hâli, sonra hepsi açık hâli (-details) denetler.
       ["dashboard-running", "/"],
       ["runs", "/runs"],
       ["run-waiting", `/runs/${r.waiting}`],

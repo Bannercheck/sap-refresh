@@ -124,3 +124,25 @@ def test_done_run_on_dashboard(auth, paths):  # noqa: F811
     open_store(paths).set_run_state(rid, "DONE")
     html = auth.get("/").text
     assert "Süren çalıştırma yok" in html and "Tamamlandı" in html
+
+
+def phase_details(html):
+    return re.findall(r'<details class="[^"]*step-phase[^"]*"([^>]*)>\s*<summary[^>]*>(.*?)</summary>',
+                      html, re.S)
+
+
+def test_phases_are_details_closed_without_runs(auth):
+    found = phase_details(auth.get("/").text)
+    assert len(found) == 3 and all("open" not in attrs for attrs, _ in found)
+    for _, summary in found:
+        assert "adım" in summary and "açık" in summary and "kapalı" in summary
+        assert "şu an başarısız" not in summary
+
+
+def test_phase_with_failed_step_opens(auth, run_id):  # noqa: F811
+    # run_id: Ön hazırlıkta bir adım başarısız
+    found = phase_details(auth.get("/").text)
+    (pre_attrs, pre_sum), (post_attrs, _), (check_attrs, _) = found
+    assert "open" in pre_attrs and "Ön hazırlık" in pre_sum
+    assert re.search(r'<span class="badge badge-failed">.*?>1</span> şu an başarısız', pre_sum, re.S)
+    assert "open" not in post_attrs and "open" not in check_attrs
