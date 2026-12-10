@@ -1,7 +1,7 @@
 {% from "_macros.html" import icon %}
 <nav class="admin-tabs run-nav" aria-label="Yönetim sayfaları">
   <ul>
-    {%- for href, label, ic in [("/admin/users", "Kullanıcılar", "i-user")] + admin_extra_tabs|default([]) %}
+    {%- for href, label, ic in [("/admin/users", "Kullanıcılar", "i-user"), ("/admin/update", "Güncelleme", "i-arrow")] %}
     {%- set here = request.url.path %}
     <li><a class="btn btn-ghost" href="{{ href }}"{% if here == href or here.startswith(href ~ "/") %} aria-current="page"{% endif %}>{{ icon(ic) }}<span>{{ label }}</span></a></li>
     {%- endfor %}

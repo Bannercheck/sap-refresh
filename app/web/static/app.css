@@ -760,3 +760,9 @@ select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(-
 .user-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .user-actions .table-note { margin: 0; }
 .user-form .field input, .password-form .field input { max-width: none; }
+
+/* --- Yönetim: güncelleme --- */
+.update-log { margin: 0; padding: .75rem; max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: .8125rem; background: var(--inset); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.hash { overflow-wrap: anywhere; word-break: break-all; }
+.update-form .field input { max-width: none; }
+.update-form input[type="file"] { min-height: 44px; padding: .5rem; }

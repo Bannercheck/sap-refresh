@@ -269,6 +269,7 @@ async function main() {
       ["admin-user-disabled", "/admin/users/veli"],
       ["admin-user-self", `/admin/users/${demo.user}`],
       ["password", "/password"],
+      ["update-unavailable", "/admin/update"],
     ];
     browser = await chromium.launch();
     for (const width of WIDTHS) {
@@ -368,6 +369,16 @@ async function main() {
         await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
           page.click("form[action='/catalog/steps/rfc_export/disable'] button[type=submit]")]);
         await check("catalog-dependency-error", null, 422);
+        // Güncelleme: kullanılabilir (süren çalıştırma yok), sonra hatalı form (422; dosya
+        // yazılmadan reddedilir).
+        await checkWithDetails("update", `${base2}/admin/update`);
+        await page.fill("#f-sha256", "abc");
+        await page.fill("#f-password", "yanlis-parola");
+        await page.setInputFiles("#f-package", { name: "paket.tar.gz", mimeType: "application/gzip",
+          buffer: Buffer.from("deneme") });
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form.update-form button[type=submit]")]);
+        await check("update-errors", null, 422);
         // Dashboard dolu, süren çalıştırma yok (yalnızca tamamlanmış çalıştırma).
         await checkWithDetails("dashboard-done", `${base2}/`);
         // Dashboard boş: hiç çalıştırma yok (üçüncü sunucu).
@@ -376,6 +387,8 @@ async function main() {
         await page.fill("#password", demo3.password);
         await Promise.all([page.waitForURL(`${base3}/`), page.click("button[type=submit]")]);
         await checkWithDetails("dashboard-empty", `${base3}/`);
+        // Güncelleme: önceki sürüm ve "geri dönüldü" sonucu (günlük satırlarıyla).
+        await checkWithDetails("update-result", `${base3}/admin/update`);
         await ctx.close();
       }
     }

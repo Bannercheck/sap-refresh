@@ -9,6 +9,7 @@ istekler `/login`'e yönlenir; yalnızca `/login`, `/healthz` ve `/static/*` gir
 import hashlib
 import hmac
 import ipaddress
+import os
 import re
 import secrets
 import threading
@@ -22,10 +23,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from app import catalog_local as cl
 from app import dashboard, rfcsdk, users
+from app import update_request as upd
 from app.connect import UNREADABLE, ConnectError, Connector, hana_input_errors
 from app.engine.catalog import ID_RE, PHASES, CatalogError, check_dependencies, load_catalog
 from app.engine.engine import LOCKED, Engine, EngineError
@@ -101,6 +104,10 @@ ACTION_NAMES = {
     "user_enable": "Kullanıcı açıldı",
     "user_unlock": "Kilit açıldı",
     "password_change": "Parola değiştirildi",
+    "update_request": "Güncelleme istendi",
+    "update_ok": "Güncelleme başarılı",
+    "update_reverted": "Güncelleme: geri dönüldü",
+    "update_rejected": "Güncelleme reddedildi",
 }
 # Zorunlu parola değişimi bekleyen oturumda açık kalan yollar.
 MUST_CHANGE_OPEN = ("/password", "/logout")
@@ -389,7 +396,10 @@ def _diff_tables(diff: dict) -> list[dict]:
 def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRunner,
                secure_cookies: bool = True, now: Callable[[], datetime] = _utcnow,
                connector: Connector | None = None,
-               rfcsdk_detector: rfcsdk.CachedDetector | None = None) -> FastAPI:
+               rfcsdk_detector: rfcsdk.CachedDetector | None = None,
+               update_conf: Path | None = None, install_prefix: Path | None = None) -> FastAPI:
+    """update_conf / install_prefix: arayüzden güncelleme için sap-refresh.conf ve kod dizini
+    (varsayılan: sarmalayıcının verdiği SAP_REFRESH_CONF / SAP_REFRESH_INSTALL_PREFIX)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     Path(paths.data).mkdir(parents=True, exist_ok=True)
     runner_factory = with_known_hosts(runner_factory, paths)
@@ -408,6 +418,23 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     app.state.limiter = RateLimiter(CONNECT_LIMIT, CONNECT_WINDOW)
     # RFC SDK denetimi alt süreç başlatır: sonuç CACHE_SECONDS bellekte tutulur.
     app.state.rfcsdk = rfcsdk_detector or rfcsdk.CachedDetector()
+    env_conf, env_prefix = os.environ.get("SAP_REFRESH_CONF"), os.environ.get(
+        "SAP_REFRESH_INSTALL_PREFIX")
+    app.state.update_conf = update_conf or (Path(env_conf) if env_conf else None)
+    app.state.install_prefix = install_prefix or (Path(env_prefix) if env_prefix else None)
+    app.state.update_max_size = upd.MAX_SIZE
+    app.state.update_lock = threading.Lock()
+
+    def collect_update_result() -> None:
+        """Root tarafının sonucu bir kez işlem kaydına (servis güncellemeden sonra açılınca
+        ya da Güncelleme sayfası açılınca)."""
+        try:
+            upd.collect_result(upd.updates_dir(paths.data),
+                               lambda u, action, detail: app.state.webdb.audit(
+                                   u, action, None, detail))
+        except (OSError, upd.UploadError):
+            pass
+    collect_update_result()
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -1110,6 +1137,97 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         new_key = hashlib.sha256(token.encode()).hexdigest()
         app.state.notice.add(new_key, "Parolanız değiştirildi; diğer oturumlarınız kapatıldı")
         return response
+
+    # --- yönetim: güncelleme ---
+
+    def update_page(request: Request, *, errors: dict | None = None,
+                    problems: list[str] | None = None, sha: str = "",
+                    status_code: int = 200) -> Response:
+        collect_update_result()
+        try:
+            d = upd.updates_dir(paths.data)
+            pend, last = upd.pending(d), upd.last_result(d)
+        except (OSError, upd.UploadError) as exc:
+            pend, last = None, None
+            problems = (problems or []) + [f"Güncelleme dizini okunamadı: {exc}"]
+        key = _flash_key(request)
+        return _render(request, "admin_update.html", {
+            "title": "Güncelleme", "available": upd.available(app.state.update_conf),
+            "version": get_version(),
+            "previous": upd.previous_version(app.state.install_prefix),
+            "pending": pend, "last": last, "statuses": upd.STATUSES,
+            "open_runs": open_runs_all(paths),
+            "max_mb": app.state.update_max_size // (1024 * 1024),
+            "sha": sha, "field_errors": errors or {},
+            "notices": app.state.notice.pop(key),
+            "errors": (problems or []) + app.state.flash.pop(key)
+            + (["Yüklenmedi: işaretli alanları düzeltin"] if errors else [])},
+            status_code=status_code)
+
+    @app.get("/admin/update")
+    def admin_update(request: Request, user: str = Depends(require_user)):
+        return update_page(request)
+
+    @app.post("/admin/update")
+    async def admin_update_post(request: Request, user: str = Depends(require_user)):
+        """Çok parçalı gövde akışla okunur (`update_request.receive`); CSRF belirteci formda
+        dosyadan önce gelir ve dosya yazılmadan önce denetlenir."""
+        if not upd.available(app.state.update_conf):
+            return update_page(request, problems=["Arayüzden güncelleme bu kurulumda "
+                                                  "kullanılamıyor"], status_code=409)
+        max_size = app.state.update_max_size
+        try:
+            declared = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            declared = 0
+        if declared > max_size + upd.CHUNK_OVERHEAD:
+            return update_page(request, problems=[f"Paket çok büyük (en çok "
+                                                  f"{max_size // (1024 * 1024)} MB)"],
+                               status_code=413)
+        if not app.state.update_lock.acquire(blocking=False):
+            return update_page(request, problems=["Başka bir yükleme sürüyor"], status_code=409)
+        sha = ""
+        try:
+            d = upd.updates_dir(paths.data)
+
+            async def before_file(fields: dict) -> None:
+                nonlocal sha
+                if not _same(fields.get("csrf"), request.state.csrf):
+                    raise upd.UploadError("Güvenlik belirteci geçersiz; sayfayı yenileyip "
+                                          "yeniden deneyin", 403)
+                sha = fields.get("sha256", "")
+                if upd.normalize_sha(sha) is None:
+                    raise upd.UploadError("sha256 özeti 64 onaltılık karakter olmalı", 422,
+                                          "sha256")
+                if upd.pending(d):
+                    raise upd.UploadError("Bekleyen bir güncelleme isteği var; sonucunu "
+                                          "bekleyin", 409)
+                if open_runs_all(paths):
+                    raise upd.UploadError("Süren çalıştırma var; tamamlanınca yeniden "
+                                          "deneyin", 409)
+                problem = await run_in_threadpool(users.verify_current, app.state.webdb, user,
+                                                  fields.get("password", ""), app.state.now())
+                if problem:
+                    raise upd.UploadError(problem.replace("Mevcut parola", "Parola"), 422,
+                                          "password")
+
+            upload = await upd.receive(request.stream(), request.headers.get("content-type", ""),
+                                       d, before_file, max_size)
+            sha = upd.normalize_sha(upload.fields.get("sha256", "")) or ""
+            upd.place_request(d, upload, sha, user, app.state.now())
+        except upd.UploadError as exc:
+            errors = {exc.field: str(exc)} if exc.field else None
+            return update_page(request, errors=errors,
+                               problems=None if errors else [str(exc)],
+                               sha=sha if exc.field != "sha256" else sha[:80],
+                               status_code=exc.status)
+        finally:
+            app.state.update_lock.release()
+        app.state.webdb.audit(user, "update_request", None, sha)
+        app.state.notice.add(_flash_key(request), "Güncelleme istendi: paket doğrulandı ve "
+                             "kuruluma bırakıldı. Servis birkaç dakika kapanıp açılabilir; "
+                             "sonucu bu sayfada görürsünüz.")
+        return RedirectResponse("/admin/update", status_code=303)
 
     # --- bağlantı kurulumu ---
 

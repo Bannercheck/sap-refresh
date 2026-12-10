@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import catalog_local  # noqa: E402
+from app import catalog_local, update_request  # noqa: E402
 from app.engine.runner import CommandResult, FakeRunner  # noqa: E402
 from app.service import Paths, build_engine, open_store  # noqa: E402
 from app.web.auth import hash_password  # noqa: E402
@@ -147,6 +147,28 @@ def seed(data_dir: Path, catalog_only: bool = False, empty: bool = False) -> dic
     temp = {"temp_user": TEMP_USER, "temp_password": temp_password}
     demo = Demo(paths)
     runs: dict[str, int] = {}
+    # Güncelleme ekranı: --catalog-only ve --empty kipinde arayüzden güncelleme kullanılabilir
+    # (sahte conf işareti); --empty kipinde ayrıca önceki sürüm ve "geri dönüldü" sonucu var.
+    # Varsayılan kipte conf yok: "kullanılamaz" hâli.
+    if empty or catalog_only:
+        conf = data_dir / "sap-refresh.conf"
+        conf.write_text(': "${SAP_REFRESH_WEB_UPDATE:=1}"\n')
+        temp["update_conf"] = conf
+    if empty:
+        prefix = data_dir / "opt"
+        (prefix / "releases" / "0.0.9+demo").mkdir(parents=True)
+        (prefix / "previous").symlink_to("releases/0.0.9+demo")
+        temp["install_prefix"] = prefix
+        updates = update_request.updates_dir(Path(paths.data))
+        (updates / update_request.LAST_RESULT).write_text(json.dumps({
+            "format": 1, "id": "0" * 32, "status": "geri_donuldu", "user": USER,
+            "sha256": "ab" * 32, "old_version": "0.1.0+demo", "version": "0.1.0+demo",
+            "finished": "2026-12-10T10:00:00Z",
+            "log": ["==> güncelleme: 0.1.0+demo -> 0.2.0+demo",
+                    "sağlık denetimi başarısız (30 sn): yanıt yok",
+                    "Güncelleme başarısız; 0.1.0+demo sürümüne ve yedeğe dönülüyor",
+                    "Eski sürüm (0.1.0+demo) ayakta; 0.2.0+demo uygulanmadı",
+                    "==> sonuç: geri_donuldu (çıkış 1)"]}))
     if empty:
         return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths,
                 **temp}
@@ -212,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     result = seed(args.data, catalog_only=args.catalog_only, empty=args.empty)
     paths = result.pop("paths")
+    update_conf, install_prefix = result.pop("update_conf", None), result.pop("install_prefix", None)
     print(json.dumps(result), flush=True)
     if args.port:
         import uvicorn
@@ -219,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         from app.web.main import create_app
 
         app = create_app(paths, runner_factory=lambda system: make_runner({"restored": True}),
+                         update_conf=update_conf, install_prefix=install_prefix,
                          secure_cookies=False)
         # İş parçacığı başlatmadan "çalışıyor" görünümü: yalnızca demo çalıştırması için.
         worker, running_id = app.state.worker, result["runs"].get("running")

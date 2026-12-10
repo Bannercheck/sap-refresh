@@ -19,8 +19,12 @@
 # --root <dizin>: tüm yollar bu dizinin altına kurulur (sınama için; root gerekmez).
 # --no-systemd: birim dosyası yazılır ama systemctl çağrılmaz. --no-user: kullanıcı açılmaz,
 # sahiplik değiştirilmez, sarmalayıcı kullanıcı değiştirmez ve servis root çalışır (uyarı).
-# --helpers-only: yalnızca sarmalayıcı, güncelleyici, yapılandırma ve birim bu paketten yazılır
-# (+ daemon-reload); sap-refresh-update kullanır. Kurulum yapılmış olmalı.
+# --helpers-only: yalnızca sarmalayıcı, güncelleyici, yapılandırma ve birimler bu paketten yazılır
+# (+ daemon-reload, sap-refresh-updater.path etkinleştirilir); sap-refresh-update kullanır (eski
+# sürümün güncelleyicisi de: yükseltmede arayüzden güncelleme birimleri kendiliğinden kurulur).
+# Kurulum yapılmış olmalı.
+# Arayüzden güncelleme: systemd'li kurulumda sap-refresh-updater.path/.service (root) kurulur ve
+# conf'a SAP_REFRESH_WEB_UPDATE=1 yazılır; --no-systemd'de birimler kurulmaz (işaret 0).
 # --rfcsdk <yol>: SAP NW RFC SDK dizini (<yol>/lib/libsapnwrfc.so). Verilmezse sırasıyla
 # SAP_REFRESH_RFCSDK, var olan sap-refresh.conf ve /usr/local/sap/nwrfcsdk denenir. Bulunursa
 # birime Environment=SAPNWRFC_HOME=<yol> yazılır; bulunmazsa uyarı verilir ve kuruluma devam
@@ -154,7 +158,7 @@ render() {  # render <şablon> <hedef> <kip>
   if [[ -z $OWNER_USER ]]; then drop=(-e '/^User=@SVC_USER@$/d' -e '/^Group=@SVC_GROUP@$/d'); fi
   # SDK bulunmadıysa Environment=SAPNWRFC_HOME= satırı yazılmaz.
   if [[ -z $RFCSDK ]]; then drop+=(-e '/^Environment=SAPNWRFC_HOME=@RFCSDK@$/d'); fi
-  sed "${drop[@]}" -e "s#@RFCSDK@#${RFCSDK:+$ROOT$RFCSDK}#g" -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
+  sed "${drop[@]}" -e "s#@RFCSDK@#${RFCSDK:+$ROOT$RFCSDK}#g" -e "s#@CONF_DIR@#$R_CONF#g" -e "s#@PREFIX@#$R_PREFIX#g" -e "s#@STATE_DIR@#$R_STATE#g" -e "s#@BIN_DIR@#$R_BIN#g" \
       -e "s#@SVC_USER@#$OWNER_USER#g" -e "s#@SVC_GROUP@#$SVC_GROUP#g" -e "s#@PORT@#$PORT#g" \
       "$1" > "$2.tmp"
   chmod "$3" "$2.tmp"
@@ -178,6 +182,7 @@ write_helpers() {
 : "\${SAP_REFRESH_PORT:=$PORT}"
 : "\${SAP_REFRESH_SYSTEMD:=$CONF_SYSTEMD}"
 : "\${SAP_REFRESH_RFCSDK:=$RFCSDK_WANT}"
+: "\${SAP_REFRESH_WEB_UPDATE:=$CONF_SYSTEMD}"
 EOF2
   chmod 644 "$R_CONF/sap-refresh.conf.tmp"
   mv "$R_CONF/sap-refresh.conf.tmp" "$R_CONF/sap-refresh.conf"
@@ -188,9 +193,24 @@ EOF2
   if [[ -z $OWNER_USER ]]; then
     warn "--no-user: servis birimi root olarak çalışacak (User=/Group= yok); üretimde servis kullanıcısıyla kurun"
   fi
+  # Arayüzden güncelleme: istek dizini (servis kullanıcısının, 700) ve root yetkili birimler.
+  # Birimler yalnızca systemd'li kurulumda (conf'ta SAP_REFRESH_SYSTEMD=1) yazılır; aksi halde
+  # varsa kaldırılır ve web sayfası komut satırı komutunu gösterir.
+  install -d -m 700 "$R_STATE/data" "$R_STATE/data/updates"
+  if [[ -n $OWNER_USER ]]; then chown "$OWNER_USER:" "$R_STATE/data/updates"; fi
+  if ((CONF_SYSTEMD)); then
+    render "$src/sap-refresh-updater.path" "$R_UNIT/sap-refresh-updater.path" 644
+    render "$src/sap-refresh-updater.service" "$R_UNIT/sap-refresh-updater.service" 644
+  else
+    rm -f "$R_UNIT/sap-refresh-updater.path" "$R_UNIT/sap-refresh-updater.service"
+  fi
   if ((SYSTEMD)); then
     systemctl daemon-reload
     note "birim yazıldı ve yeniden yüklendi: $R_UNIT/sap-refresh.service"
+    if ((CONF_SYSTEMD)); then
+      systemctl enable --now sap-refresh-updater.path
+      note "arayüzden güncelleme etkin: sap-refresh-updater.path"
+    fi
   else
     note "systemd atlandı (--no-systemd); birim dosyası: $R_UNIT/sap-refresh.service"
   fi

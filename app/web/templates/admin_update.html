@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, field, notices as show_notices %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Yönetim</h1>
+  {% include "_admin_tabs.html" %}
+</div>
+<section class="panel" aria-labelledby="ver-heading">
+  <h2 id="ver-heading">Güncelleme</h2>
+  <dl class="user-facts">
+    <div><dt>Kurulu sürüm</dt><dd><code>{{ version }}</code></dd></div>
+    <div><dt>Önceki sürüm</dt><dd>{% if previous %}<code>{{ previous }}</code>{% else %}-{% endif %}</dd></div>
+    <div><dt>Bekleyen istek</dt><dd>{% if pending %}Var: {{ pending.user }}{% if pending.time %}, <time datetime="{{ pending.time }}">{{ pending.time|fmt_time }}</time>{% endif %}{% else %}Yok{% endif %}</dd></div>
+    <div><dt>Son sonuç</dt><dd>{% if last %}{{ statuses[last.status] }}{% else %}-{% endif %}</dd></div>
+  </dl>
+</section>
+
+{% if last %}
+<section class="panel" aria-labelledby="last-heading">
+  <h2 id="last-heading">Son güncelleme sonucu</h2>
+  <p>
+    {% if last.status == "basarili" %}<span class="badge badge-ok">{{ icon("st-ok") }}<span>Başarılı</span></span>
+    {% elif last.status == "geri_donuldu" %}<span class="badge badge-waiting">{{ icon("i-retry") }}<span>Geri dönüldü</span></span>
+    {% else %}<span class="badge badge-failed">{{ icon("st-failed") }}<span>Reddedildi</span></span>{% endif %}
+  </p>
+  <dl class="user-facts">
+    <div><dt>İsteyen</dt><dd>{{ last.user or "-" }}</dd></div>
+    <div><dt>Önceki → kurulu</dt><dd><code>{{ last.old_version or "-" }}</code> → <code>{{ last.version or "-" }}</code></dd></div>
+    <div><dt>Bitiş</dt><dd>{% if last.finished %}<time datetime="{{ last.finished }}">{{ last.finished|fmt_time }}</time>{% else %}-{% endif %}</dd></div>
+    <div><dt>sha256</dt><dd><code class="hash">{{ last.sha256 or "-" }}</code></dd></div>
+  </dl>
+  {% if last.log %}
+  <h3>Günlüğün son satırları</h3>
+  <pre class="update-log" tabindex="0">{% for line in last.log %}{{ line }}
+{% endfor %}</pre>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if not available %}
+<section class="panel" aria-labelledby="cli-heading">
+  <h2 id="cli-heading">Arayüzden güncelleme kullanılamıyor</h2>
+  <p>Bu kurulumda güncelleyici systemd birimleri (<code>sap-refresh-updater.path</code>) kurulu değil (ör. <code>--no-systemd</code> ile kuruldu). Sunucuda root olarak:</p>
+  <pre class="update-log" tabindex="0">sudo sap-refresh-update --sha256 &lt;özet&gt; sap-refresh-&lt;sürüm&gt;-linux-x86_64.tar.gz</pre>
+</section>
+{% elif pending %}
+<section class="panel" aria-labelledby="pending-heading">
+  <h2 id="pending-heading">Bekleyen istek</h2>
+  <p>Paket doğrulandı ve kuruluma bırakıldı. Güncelleme sırasında servis kapanıp açılır; birkaç dakika sonra bu sayfayı yenileyin.</p>
+</section>
+{% elif open_runs %}
+<section class="panel" aria-labelledby="busy-heading">
+  <h2 id="busy-heading">Süren çalıştırma var</h2>
+  <p>Tamamlanmamış çalıştırma varken güncelleme yüklenemez: {% for r in open_runs %}<a href="/runs/{{ r.id }}">Çalıştırma {{ r.id }} ({{ r.sid }})</a>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+</section>
+{% else %}
+<section class="panel" aria-labelledby="upload-heading">
+  <h2 id="upload-heading">Paket yükle ve kur</h2>
+  <p class="flash flash-warning">{{ icon("i-warn") }}<span>Güncelleme root yetkisiyle kurulur: giriş yapabilen her kullanıcı güncelleme yükleyebilir. Paket imzalı değildir; özeti ayrı bir kanaldan doğrulayın.</span></p>
+  <p class="field-hint">Kurulum sırasında yedek alınır; yeni sürüm açılmazsa kendiliğinden eski sürüme dönülür.</p>
+  <form class="update-form" method="post" action="/admin/update" enctype="multipart/form-data" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {{ field("sha256", "sha256 özeti", sha, field_errors.get("sha256"), "Paketin yanındaki .sha256 dosyasındaki 64 karakterlik özet", attrs='autocomplete="off" spellcheck="false" maxlength="80" inputmode="text"') }}
+    {{ field("password", "Parolanız", "", field_errors.get("password"), "Onay için parolanızı yeniden girin", type="password", attrs='autocomplete="current-password"') }}
+    {{ field("package", "Paket (.tar.gz)", "", field_errors.get("package"), "En çok " ~ max_mb ~ " MB", type="file", attrs='accept=".tar.gz,.tgz,application/gzip"') }}
+    <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-arrow") }}<span>Yükle ve kur</span></button></p>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

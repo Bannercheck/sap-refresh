@@ -1,0 +1,13 @@
+# install.sh @...@ yer tutucularını doldurarak kurar (--no-systemd'de kurulmaz).
+# sap-refresh-updater.path tetikler. İstek dosyası ve paket güvenilmez girdi olarak işlenir
+# (bkz. sap-refresh-update --apply-request).
+[Unit]
+Description=SAP refresh: arayüzden istenen güncellemeyi uygula (root)
+# Kurulu sürüm bu birimleri bilmiyorsa (eski sürümün güncelleyicisi geri döndüyse) çalışmaz.
+ConditionPathExists=@PREFIX@/current/sap-refresh-updater.service
+
+[Service]
+Type=oneshot
+ExecStart=@BIN_DIR@/sap-refresh-update --apply-request
+PrivateTmp=yes
+TimeoutStartSec=20min
