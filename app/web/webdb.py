@@ -42,24 +42,48 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 """
 
-# Sürüm 2: kullanıcı durumu. Var olan kullanıcılar aktif kalır ve parola değiştirmeye
-# zorlanmaz (must_change 0). Sürümsüz (0) veritabanında sütunlar zaten olabilir: eksik olan
-# eklenir.
-_USERS_V2 = (("active", "INTEGER NOT NULL DEFAULT 1"),
-             ("must_change", "INTEGER NOT NULL DEFAULT 0"),
-             ("last_login", "TEXT"),
-             ("created_at", "TEXT"))
+# Kullanıcı durumu sütunları. Şema sürümü (user_version) ARTIRILMAZ: eski sürüme dönüşte
+# (sap-refresh-update --rollback) eski kod veritabanını açabilsin. Eski kod sütun adlarıyla
+# okur/yazar ve bu sütunları yok sayar (eklediği kullanıcı aktif, must_change 0 olur). Her
+# açılışta eksik olan sütun eklenir (idempotent; yazma kilidiyle).
+_USER_COLUMNS = (("active", "INTEGER NOT NULL DEFAULT 1"),
+                 ("must_change", "INTEGER NOT NULL DEFAULT 0"),
+                 ("last_login", "TEXT"),
+                 ("created_at", "TEXT"))
 
 
-def _users_v2(conn: sqlite3.Connection) -> None:
+def _missing_user_columns(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     have = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-    for name, decl in _USERS_V2:
-        if name not in have:
-            conn.execute(f"ALTER TABLE users ADD COLUMN {name} {decl}")
+    return [(n, d) for n, d in _USER_COLUMNS if n not in have]
+
+
+def _ensure_user_columns(conn: sqlite3.Connection) -> None:
+    if not _missing_user_columns(conn):
+        return
+    saved, conn.isolation_level = conn.isolation_level, None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for name, decl in _missing_user_columns(conn):  # kilit altında yeniden bakılır
+                conn.execute(f"ALTER TABLE users ADD COLUMN {name} {decl}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.isolation_level = saved
+
+
+def _downgrade_dev_version(conn: sqlite3.Connection) -> None:
+    """Geliştirme sırasında kısa süre şema 2 (aynı sütunlar) yazıldı; o dosyalar 1'e iner."""
+    if (conn.execute("PRAGMA user_version").fetchone()[0] == 2
+            and not _missing_user_columns(conn)):
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
 
 
 # Sürüm 1: ilk şema. Yeni geçişler listenin sonuna eklenir.
-_MIGRATIONS = [script(_SCHEMA), _users_v2]
+_MIGRATIONS = [script(_SCHEMA)]
 
 _USER_COLS = "name, locked_until, active, must_change, last_login, created_at"
 
@@ -112,8 +136,10 @@ class WebDb:
             os.fchmod(fd, 0o600)  # var olan dosya da daraltılır
         finally:
             os.close(fd)
-        with closing(sqlite3.connect(self.path)) as c:
+        with closing(sqlite3.connect(self.path, timeout=10)) as c:
+            _downgrade_dev_version(c)
             migrate(c, _MIGRATIONS, self.path.name)
+            _ensure_user_columns(c)
 
     @contextmanager
     def _tx(self):

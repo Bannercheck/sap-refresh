@@ -43,7 +43,7 @@ def test_migration_keeps_existing_users_without_forcing_change(tmp_path):
     u = db.get_user("eski")
     assert (u.active, u.must_change, u.last_login) == (True, False, None)
     with closing(sqlite3.connect(path)) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 1
 
 
 def test_new_user_fields(db):
@@ -256,3 +256,90 @@ def test_cli_unlock_disable_enable_list(dirs, tmp_path, monkeypatch, capsys):
     assert main([*dirs, "user", "enable", "ali"], runner_factory=no_factory) == 0
     assert db.get_user("ali").active
     assert main([*dirs, "user", "unlock", "yok"], runner_factory=no_factory) == 2
+
+
+# --- inceleme düzeltmeleri ---
+
+def test_schema_stays_version_1_and_columns_added(tmp_path):
+    """Yeni sütunlar user_version artırılmadan eklenir: eski sürüme dönüş SchemaError vermez."""
+    path = tmp_path / "web.db"
+    WebDb(path)
+    with closing(sqlite3.connect(path)) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 1
+        cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+    assert {"active", "must_change", "last_login", "created_at"} <= cols
+    WebDb(path)  # ikinci açılış: idempotent
+
+
+def test_dev_db_at_version_2_opens(tmp_path):
+    path = tmp_path / "web.db"
+    WebDb(path).add_user("ayse", "h")
+    with closing(sqlite3.connect(path)) as c:
+        c.execute("PRAGMA user_version = 2")
+        c.commit()
+    assert WebDb(path).get_user("ayse").active
+    with closing(sqlite3.connect(path)) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+def test_old_code_opens_new_db(tmp_path):
+    """393bf10 sürümünün webdb.py'si yeni kodla açılmış web.db'yi açar ve giriş yapar."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    old = tmp_path / "eski"
+    for f in ("app/__init__.py", "app/dbschema.py", "app/web/__init__.py", "app/web/webdb.py",
+              "app/web/auth.py"):
+        r = subprocess.run(["git", "-C", str(root), "show", f"393bf10:{f}"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            pytest.skip("git geçmişinde 393bf10 yok")
+        (old / f).parent.mkdir(parents=True, exist_ok=True)
+        (old / f).write_text(r.stdout)
+    path = tmp_path / "web.db"
+    db = WebDb(path)
+    db.add_user("ayse", hash_password(PW), now=T0)
+    users.add_user(db, "ali", "gecici-parola-1", "gecici-parola-1", T0)
+    users.set_active(db, None, "ali", False)
+    prog = ("import sys; from datetime import datetime, timezone; "
+            "from app.web.webdb import WebDb; from app.web.auth import authenticate; "
+            "d = WebDb(sys.argv[1]); now = datetime.now(timezone.utc); "
+            "assert authenticate(d, 'ayse', sys.argv[2], now); "
+            "d.create_session('ayse', now); "
+            "print(sorted(u.name for u in d.list_users()))")
+    r = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(old)!r}); "
+                        + prog, str(path), PW], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "['ali', 'ayse']"
+    assert WebDb(path).get_user("ali").active is False  # yeni kod durumu korur
+
+
+def test_change_password_while_locked_says_locked(db):
+    for _ in range(5):
+        authenticate(db, "ayse", "yanlis", T0)
+    with pytest.raises(users.FormError) as e:
+        users.change_password(db, "ayse", PW, "yeni-parola-123", "yeni-parola-123",
+                              T0 + timedelta(minutes=1))
+    assert "kilitli" in e.value.errors["current"] and "14 dk" in e.value.errors["current"]
+
+
+def test_change_password_fifth_failure_says_locked(db):
+    for _ in range(4):
+        authenticate(db, "ayse", "yanlis", T0)
+    with pytest.raises(users.FormError) as e:
+        users.change_password(db, "ayse", "yanlis", "yeni-parola-123", "yeni-parola-123", T0)
+    assert "kilitli" in e.value.errors["current"]
+
+
+def test_reset_clears_lock(db):
+    db.add_user("ali", hash_password(PW), now=T0)
+    now = datetime.now(timezone.utc)
+    for _ in range(5):
+        authenticate(db, "ali", "yanlis", now)
+    assert db.is_locked("ali", now)
+    users.reset_password(db, "ayse", "ali", "gecici-parola-2", "gecici-parola-2")
+    assert not db.is_locked("ali", now)
+    for _ in range(4):
+        authenticate(db, "ali", "yanlis", now)
+    assert not db.is_locked("ali", now)  # sayaç da sıfırlandı

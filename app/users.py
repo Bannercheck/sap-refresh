@@ -4,6 +4,7 @@ parola sıfırlama, kendi parolasını değiştirme, kapatma/açma ve kilit açm
 Parola hiçbir zaman döndürülmez, hata mesajına ya da işlem kaydına yazılmaz.
 """
 
+import math
 import re
 from datetime import datetime
 
@@ -90,7 +91,8 @@ def _existing(db: WebDb, name: str) -> User:
 
 
 def reset_password(db: WebDb, actor: str, name: str, password: str, password2: str) -> None:
-    """Geçici parola verir; kullanıcının oturumları kapanır, ilk girişte değiştirir."""
+    """Geçici parola verir; kullanıcının oturumları kapanır, kilidi ve hata sayacı
+    sıfırlanır, ilk girişte değiştirir."""
     _existing(db, name)
     if actor == name:
         raise UserError("Kendi parolanızı Parolamı değiştir sayfasından değiştirin")
@@ -98,6 +100,27 @@ def reset_password(db: WebDb, actor: str, name: str, password: str, password2: s
     if errors:
         raise FormError(errors)
     db.set_password(name, hash_password(password), must_change=True)
+    db.clear_failures(name)  # kilit ve hata sayacı da sıfırlanır
+
+
+def locked_message(db: WebDb, name: str, now: datetime) -> str | None:
+    """Oturumu açık kullanıcıya (giriş sayfasında değil) açık kilit iletisi; kilitsizse None."""
+    user = db.get_user(name)
+    if not user or not user.locked_until:
+        return None
+    left = (datetime.fromisoformat(user.locked_until) - now).total_seconds()
+    if left <= 0:
+        return None
+    return (f"Hesap hatalı denemeler nedeniyle kilitli; {math.ceil(left / 60)} dk sonra "
+            "yeniden deneyin")
+
+
+def verify_current(db: WebDb, name: str, password: str, now: datetime) -> str | None:
+    """Oturumu açık kullanıcının parolasını doğrular (yanlışı kilit sayacına işler).
+    Uygunsa None; değilse gösterilecek ileti (kilitliyse açıkça kilit ve kalan süre)."""
+    if authenticate(db, name, password, now):
+        return None
+    return locked_message(db, name, now) or "Mevcut parola hatalı"
 
 
 def change_password(db: WebDb, name: str, current: str, new: str, new2: str,
@@ -105,8 +128,9 @@ def change_password(db: WebDb, name: str, current: str, new: str, new2: str,
     """Kendi parolası: mevcut parola doğrulanır (yanlışsa hesap kilidi sayacına işler).
     Diğer oturumlar kapanır; yeni oturum (belirteç, csrf) döner."""
     errors = _passwords(name, new, new2, "new", "new2", current=current)
-    if not authenticate(db, name, current, now):
-        errors = {"current": "Mevcut parola hatalı", **errors}
+    problem = verify_current(db, name, current, now)
+    if problem:
+        errors = {"current": problem, **errors}
     if errors:
         raise FormError(errors)
     return db.change_own_password(name, hash_password(new), now)

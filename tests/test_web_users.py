@@ -129,7 +129,7 @@ def test_change_password_wrong_current_counts_failure(auth, csrf, paths):  # noq
         r = auth.post("/password", data={"csrf": csrf, "current": "yanlis-parola",
                                          "new": NEW, "new2": NEW}, follow_redirects=False)
         assert r.status_code == 422
-    assert "Mevcut parola hatalı" in r.text
+    assert "Hesap hatalı denemeler nedeniyle kilitli; 15 dk sonra" in r.text
     from datetime import datetime, timezone
     assert wdb(paths).is_locked(USER, datetime.now(timezone.utc))
 
@@ -216,3 +216,22 @@ def test_session_idle_30_min_and_polling(paths):  # noqa: F811
 
 def test_last_login_shown(auth, paths):  # noqa: F811
     assert wdb(paths).get_user(USER).last_login is not None
+
+
+def test_expired_session_notice_on_login(paths):  # noqa: F811
+    clock = Clock()
+    app = create_app(paths, runner_factory=no_factory, secure_cookies=False, now=clock)
+    c = TestClient(app)
+    assert "Oturum süresi doldu" not in c.get("/login").text
+    assert login(c).status_code == 303
+    clock.at += timedelta(minutes=31)
+    r = c.get("/runs", headers={"HX-Request": "true"}, follow_redirects=False)
+    assert r.status_code == 401 and r.headers["hx-redirect"] == "/login"
+    page = c.get("/login").text
+    assert "Oturum süresi doldu; süren işlem arka planda devam ediyor olabilir" in page
+    assert "Oturum süresi doldu" not in c.get("/login").text  # tek seferlik
+
+
+def test_no_expired_notice_without_cookie_or_after_logout(auth, csrf):  # noqa: F811
+    r = auth.post("/logout", data={"csrf": csrf})
+    assert "Oturum süresi doldu" not in r.text

@@ -138,6 +138,12 @@ Yeni sürüm veritabanı şemasını yükselttiyse eski sürüm "veritabanı dah
 oluşturulmuş" hatasıyla açılmaz; o durumda `--restore-db` kullanın (yedekten sonraki kayıtlar
 kaybolur).
 
+Kullanıcı durumu sütunları (Kapalı, parola değiştirmeli, son giriş) şema sürümünü artırmaz:
+Yönetim ekranından önceki bir sürüme `--rollback` ile (`--restore-db` olmadan) dönülebilir. O
+sürümde **Kapalı kullanıcılar yeniden girebilir ve ilk girişte zorunlu parola değişimi
+uygulanmaz**; dönüşten sonra bu kullanıcıları denetleyin (gerekirse `sap-refresh user passwd`).
+Yeni sürüme yeniden geçince durumları geri gelir.
+
 ## Kaldırma
 
 ```sh

@@ -46,6 +46,8 @@ from app.web.worker import Worker
 
 SESSION_COOKIE = "sr_session"
 LOGIN_CSRF_COOKIE = "sr_csrf"
+EXPIRED_COOKIE = "sr_expired"  # oturum çerezi geçersizleşti: giriş sayfasında tek seferlik bilgi
+EXPIRED_NOTICE = "Oturum süresi doldu; süren işlem arka planda devam ediyor olabilir"
 CSRF_HEADER = "X-CSRF-Token"
 LOGIN_ERROR = "Kullanıcı adı ya da parola hatalı"
 SECURITY_HEADERS = {
@@ -416,8 +418,15 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
     @app.exception_handler(LoginRequired)
     async def login_required(request: Request, exc: LoginRequired):
         if request.headers.get("HX-Request"):
-            return Response(status_code=401, headers={"HX-Redirect": "/login"})
-        return RedirectResponse("/login", status_code=303)
+            response = Response(status_code=401, headers={"HX-Redirect": "/login"})
+        else:
+            response = RedirectResponse("/login", status_code=303)
+        # Çerez gönderildi ama oturum geçersiz (boşta süre doldu, kapatıldı): yalnızca bu
+        # işaretle giriş sayfası bilgi gösterir; kullanıcı ya da hesap durumu sızmaz.
+        if request.cookies.get(SESSION_COOKIE):
+            _delete_cookie(request, response, SESSION_COOKIE)
+            _set_cookie(request, response, EXPIRED_COOKIE, "1")
+        return response
 
     @app.exception_handler(PasswordChangeRequired)
     async def password_change_required(request: Request, exc: PasswordChangeRequired):
@@ -457,10 +466,15 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         token = request.cookies.get(LOGIN_CSRF_COOKIE, "")
         if not _TOKEN_RE.fullmatch(token):
             token = secrets.token_urlsafe(32)
+        expired = request.cookies.get(EXPIRED_COOKIE) == "1"
         response = _render(request, "login.html",
                            {"title": "Giriş", "login_csrf": token, "username": username,
-                            "errors": errors or []}, status_code=status_code)
+                            "errors": errors or [],
+                            "warnings": [EXPIRED_NOTICE] if expired else []},
+                           status_code=status_code)
         _set_cookie(request, response, LOGIN_CSRF_COOKIE, token)
+        if expired:
+            _delete_cookie(request, response, EXPIRED_COOKIE)
         return response
 
     @app.get("/login")
