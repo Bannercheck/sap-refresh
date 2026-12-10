@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.web.webdb import AuditRow, User, WebDb
+from app.web.webdb import AuditRow, WebDb
 
 T0 = datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc)
 
@@ -18,7 +18,7 @@ def db(tmp_path):
 def test_add_and_list_users(db):
     db.add_user("ayse", "h1")
     db.add_user("ali", "h2")
-    assert db.list_users() == [User("ali", None), User("ayse", None)]
+    assert [(u.name, u.locked_until) for u in db.list_users()] == [("ali", None), ("ayse", None)]
     assert db.get_password_hash("ayse") == "h1"
     assert db.get_password_hash("yok") is None
 
@@ -66,8 +66,8 @@ def test_existing_db_file_mode_tightened(tmp_path):
 def test_get_session_without_touch(db):
     db.add_user("ayse", "h")
     token, csrf = db.create_session("ayse", T0)
-    assert db.get_session(token, T0 + timedelta(hours=7), touch=False) == ("ayse", csrf)
-    assert db.get_session(token, T0 + timedelta(hours=8), touch=False) is None
+    assert db.get_session(token, T0 + timedelta(minutes=29), touch=False) == ("ayse", csrf)
+    assert db.get_session(token, T0 + timedelta(minutes=30), touch=False) is None
 
 
 def test_lockout_after_five_failures(db):
@@ -107,11 +107,11 @@ def test_session_lifecycle(db, tmp_path):
     db.add_user("ayse", "h")
     token, csrf = db.create_session("ayse", T0)
     assert token != csrf and len(token) >= 40
-    assert db.get_session(token, T0 + timedelta(hours=7)) == ("ayse", csrf)
-    # erişim son kullanımı günceller: 7 saat + 7 saat sonra hâlâ geçerli
-    assert db.get_session(token, T0 + timedelta(hours=14)) == ("ayse", csrf)
-    assert db.get_session(token, T0 + timedelta(hours=22)) is None
-    assert db.get_session(token, T0 + timedelta(hours=14)) is None   # süresi dolan silinir
+    assert db.get_session(token, T0 + timedelta(minutes=25)) == ("ayse", csrf)
+    # erişim son kullanımı günceller: 25 + 25 dk sonra hâlâ geçerli
+    assert db.get_session(token, T0 + timedelta(minutes=50)) == ("ayse", csrf)
+    assert db.get_session(token, T0 + timedelta(minutes=80)) is None
+    assert db.get_session(token, T0 + timedelta(minutes=50)) is None   # süresi dolan silinir
     assert db.get_session("baska", T0) is None
 
 

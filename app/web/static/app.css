@@ -750,3 +750,13 @@ select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(-
   .progress-row .progress { grid-column: 1 / -1; grid-row: 2; }
   .empty-panel .btn { width: 100%; }
 }
+
+/* --- Yönetim: kullanıcılar --- */
+.admin-tabs a[aria-current="page"] { background: var(--btn-bg); box-shadow: inset 0 -3px 0 var(--primary); }
+.user-facts { display: grid; gap: .5rem 1.5rem; margin: 0 0 1rem; }
+@media (min-width: 48rem) { .user-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.user-facts dt { color: var(--muted); font-size: .875rem; font-weight: 600; }
+.user-facts dd { margin: 0; overflow-wrap: anywhere; }
+.user-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.user-actions .table-note { margin: 0; }
+.user-form .field input, .password-form .field input { max-width: none; }

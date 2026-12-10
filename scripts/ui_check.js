@@ -264,6 +264,11 @@ async function main() {
       ["system-edit", `/systems/${demo.sid}`],
       ["catalog-locked", "/catalog"],
       ["catalog-step-locked", "/catalog/local/yerel_lisans_kontrolu"],
+      ["admin-users", "/admin/users"],
+      ["admin-user-locked", "/admin/users/ali"],
+      ["admin-user-disabled", "/admin/users/veli"],
+      ["admin-user-self", `/admin/users/${demo.user}`],
+      ["password", "/password"],
     ];
     browser = await chromium.launch();
     for (const width of WIDTHS) {
@@ -329,6 +334,20 @@ async function main() {
         await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
           page.click("form[action$='/test'] button[type=submit]")]);
         await check("system-test-error");
+        // Kullanıcı ekle: hatalı form (alan bazında hatalar, 422).
+        await page.goto(`${base}/admin/users`, { waitUntil: "networkidle" });
+        await page.fill("#f-name", "Kötü Ad");
+        await page.fill("#f-password", "kisa");
+        await page.fill("#f-password2", "baska");
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form.user-form button[type=submit]")]);
+        await check("admin-users-errors", null, 422);
+        // Parolamı değiştir: zorunlu hâli (geçici parolalı kullanıcı; parola değiştirilmez).
+        await Promise.all([page.waitForURL(`${base}/login`), page.click(".logout-form button")]);
+        await page.fill("#username", demo.temp_user);
+        await page.fill("#password", demo.temp_password);
+        await Promise.all([page.waitForURL(`${base}/password`), page.click("button[type=submit]")]);
+        await check("password-forced");
         // Katalog (kilitsiz, ikinci sunucu). Çerezler porta bağlı olmadığından oturum
         // burada ikinci sunucuya geçer; bu bağlamın son adımıdır.
         await page.goto(`${base2}/login`, { waitUntil: "networkidle" });

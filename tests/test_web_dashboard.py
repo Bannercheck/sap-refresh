@@ -58,7 +58,8 @@ def test_login_lands_on_dashboard(paths):  # noqa: F811
 def test_nav_has_dashboard_and_runs_with_current_marker(auth):
     html = auth.get("/").text
     nav = re.search(r'<nav class="site-nav".*?</nav>', html, re.S).group(0)
-    assert re.findall(r'<a href="([^"]+)"', nav) == ["/", "/runs", "/systems", "/catalog"]
+    assert re.findall(r'<a href="([^"]+)"', nav) == ["/", "/runs", "/systems", "/catalog",
+                                                         "/admin/users"]
     assert '<a href="/" aria-current="page">Dashboard</a>' in nav
     assert '<a href="/runs">Çalıştırmalar</a>' in nav
     nav = re.search(r'<nav class="site-nav".*?</nav>', auth.get("/runs").text, re.S).group(0)

@@ -208,11 +208,11 @@ def _user_version(path: Path) -> int:
         return c.execute("PRAGMA user_version").fetchone()[0]
 
 
-def test_new_databases_get_version_1(tmp_path):
+def test_new_databases_get_current_version(tmp_path):
     Store(tmp_path / "s.db")
     WebDb(tmp_path / "w.db")
     assert _user_version(tmp_path / "s.db") == 1
-    assert _user_version(tmp_path / "w.db") == 1
+    assert _user_version(tmp_path / "w.db") == 2
 
 
 def test_existing_v0_databases_migrate(tmp_path):
@@ -225,7 +225,7 @@ def test_existing_v0_databases_migrate(tmp_path):
     assert Store(tmp_path / "s.db").get_run(rid).sid == "XYZ"
     assert WebDb(tmp_path / "w.db").get_password_hash("ayse") == "h"
     assert _user_version(tmp_path / "s.db") == 1
-    assert _user_version(tmp_path / "w.db") == 1
+    assert _user_version(tmp_path / "w.db") == 2
 
 
 @pytest.mark.parametrize("cls", [Store, WebDb])

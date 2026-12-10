@@ -14,17 +14,19 @@
   <header class="site-header">
     <a class="brand" href="/">{{ icon("i-brand", "icon brand-icon") }}<span>SAP refresh</span></a>
     {% if user %}
+    {% if not must_change %}
     <nav class="site-nav" aria-label="Ana menü">
       {%- set here = request.url.path %}
       <ul>
-        {%- for href, label in [("/", "Dashboard"), ("/runs", "Çalıştırmalar"), ("/systems", "Sistemler"), ("/catalog", "Katalog")] %}
-        {%- set current = here == href if href == "/" else (here == href or here.startswith(href ~ "/")) %}
+        {%- for href, label, section in [("/", "Dashboard", "/"), ("/runs", "Çalıştırmalar", "/runs"), ("/systems", "Sistemler", "/systems"), ("/catalog", "Katalog", "/catalog"), ("/admin/users", "Yönetim", "/admin")] %}
+        {%- set current = here == href if href == "/" else (here == section or here.startswith(section ~ "/")) %}
         <li><a href="{{ href }}"{% if current %} aria-current="page"{% endif %}>{{ label }}</a></li>
         {%- endfor %}
       </ul>
     </nav>
+    {% endif %}
     <div class="session">
-      <span class="session-user">{{ icon("i-user") }}<span>{{ user }}</span></span>
+      <a class="session-user btn btn-ghost" href="/password"{% if request.url.path == "/password" %} aria-current="page"{% endif %}>{{ icon("i-user") }}<span>{{ user }}</span><span class="visually-hidden">: Parolamı değiştir</span></a>
       <form class="logout-form" method="post" action="/logout">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="btn btn-ghost" type="submit">{{ icon("i-logout") }}<span>Çıkış yap</span></button>

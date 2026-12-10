@@ -25,7 +25,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
 from app import catalog_local as cl
-from app import dashboard, rfcsdk
+from app import dashboard, rfcsdk, users
 from app.connect import UNREADABLE, ConnectError, Connector, hana_input_errors
 from app.engine.catalog import ID_RE, PHASES, CatalogError, check_dependencies, load_catalog
 from app.engine.engine import LOCKED, Engine, EngineError
@@ -93,7 +93,15 @@ ACTION_NAMES = {
     "catalog_edit": "Katalog: yerel adım düzenlendi",
     "catalog_delete": "Katalog: yerel adım silindi",
     "catalog_clear": "Katalog: artık olmayan kayıtlar temizlendi",
+    "user_add": "Kullanıcı eklendi",
+    "user_reset": "Parola sıfırlandı",
+    "user_disable": "Kullanıcı kapatıldı",
+    "user_enable": "Kullanıcı açıldı",
+    "user_unlock": "Kilit açıldı",
+    "password_change": "Parola değiştirildi",
 }
+# Zorunlu parola değişimi bekleyen oturumda açık kalan yollar.
+MUST_CHANGE_OPEN = ("/password", "/logout")
 CONNECT_LIMIT = 10  # kullanıcı başına, CONNECT_WINDOW içinde en çok bağlantı işlemi
 CONNECT_WINDOW = timedelta(minutes=1)
 RATE_LIMITED = (f"Çok fazla bağlantı denemesi: dakikada en çok {CONNECT_LIMIT}; "
@@ -146,6 +154,10 @@ class LoginRequired(Exception):
     pass
 
 
+class PasswordChangeRequired(Exception):
+    """İlk girişte (ya da sıfırlamadan sonra) parola değiştirilmeden başka sayfa açılmaz."""
+
+
 class RateLimiter:
     """Kullanıcı başına kayan pencere: `window` içinde en çok `limit` işlem (bellekte)."""
 
@@ -186,7 +198,8 @@ class FlashStore:
 def _render(request: Request, name: str, context: dict | None = None,
             status_code: int = 200, headers: dict | None = None) -> Response:
     ctx = {"user": getattr(request.state, "user", None),
-           "csrf": getattr(request.state, "csrf", None)}
+           "csrf": getattr(request.state, "csrf", None),
+           "must_change": getattr(request.state, "must_change", False)}
     ctx.update(context or {})
     return templates.TemplateResponse(request, name, ctx, status_code=status_code,
                                       headers=headers)
@@ -214,22 +227,27 @@ def _session(request: Request, touch: bool = True) -> tuple[str, str] | None:
     return st.webdb.get_session(token, st.now(), touch=touch)
 
 
-def require_user(request: Request) -> str:
-    session = _session(request)
+def _enter(request: Request, session: tuple[str, str] | None) -> str:
+    """Oturumu isteğe bağlar; zorunlu parola değişimi bekleyen kullanıcı yalnızca
+    MUST_CHANGE_OPEN yollarını açabilir (sunucu tarafında; HTMX ve yoklama dahil)."""
     if session is None:
         raise LoginRequired()
     request.state.user, request.state.csrf = session
+    user = request.app.state.webdb.get_user(session[0])
+    request.state.must_change = bool(user and user.must_change)
+    if request.state.must_change and request.url.path not in MUST_CHANGE_OPEN:
+        raise PasswordChangeRequired()
     return session[0]
+
+
+def require_user(request: Request) -> str:
+    return _enter(request, _session(request))
 
 
 def require_user_polling(request: Request) -> str:
     """HTMX yoklaması (HX-Request) oturumun son kullanım zamanını güncellemez: açık kalan
     sekme oturumu SESSION_IDLE sonunda düşer."""
-    session = _session(request, touch=not request.headers.get("HX-Request"))
-    if session is None:
-        raise LoginRequired()
-    request.state.user, request.state.csrf = session
-    return session[0]
+    return _enter(request, _session(request, touch=not request.headers.get("HX-Request")))
 
 
 async def require_csrf(request: Request, user: str = Depends(require_user)) -> str:
@@ -401,6 +419,16 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
             return Response(status_code=401, headers={"HX-Redirect": "/login"})
         return RedirectResponse("/login", status_code=303)
 
+    @app.exception_handler(PasswordChangeRequired)
+    async def password_change_required(request: Request, exc: PasswordChangeRequired):
+        if request.headers.get("HX-Request"):
+            return Response(status_code=403, headers={"HX-Redirect": "/password"})
+        if request.method in ("GET", "HEAD"):
+            return RedirectResponse("/password", status_code=303)
+        return _render(request, "base.html", {
+            "title": "Erişim reddedildi",
+            "message": "Önce parolanızı değiştirin (Parolamı değiştir)."}, status_code=403)
+
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
         title = {403: "Erişim reddedildi", 404: "Bulunamadı"}.get(exc.status_code, "Hata")
@@ -453,8 +481,11 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         if old:
             db.delete_session(old)
         token, _ = db.create_session(username, app.state.now())
+        db.record_login(username, app.state.now())
         db.audit(username, "login")
-        response = RedirectResponse("/", status_code=303)
+        user = db.get_user(username)
+        response = RedirectResponse("/password" if user and user.must_change else "/",
+                                    status_code=303)
         _set_cookie(request, response, SESSION_COOKIE, token)
         _delete_cookie(request, response, LOGIN_CSRF_COOKIE)
         return response
@@ -475,7 +506,8 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         ctx = dashboard.collect(paths, app.state.store, app.state.webdb,
                                 app.state.rfcsdk.get())
         ctx.update(title="Dashboard", type_names=cl.TYPE_NAMES,
-                   default_sdk_home=str(rfcsdk.DEFAULT_HOME))
+                   default_sdk_home=str(rfcsdk.DEFAULT_HOME),
+                   notices=app.state.notice.pop(_flash_key(request)))
         return _render(request, "dashboard.html", ctx)
 
     @app.get("/runs")
@@ -931,6 +963,139 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
             return catalog_page(request, problems=[str(exc)], status_code=422)
         return catalog_done(request, user, "catalog_clear", ", ".join(ids) or "-",
                             f"Temizlendi: {', '.join(ids) or 'kayıt yok'}")
+
+    # --- yönetim: kullanıcılar ve parola ---
+
+    def form_strs(form) -> dict:
+        return {k: v for k, v in form.items() if isinstance(v, str)}
+
+    def users_page(request: Request, *, values: dict | None = None,
+                   errors: dict | None = None, problems: list[str] | None = None,
+                   status_code: int = 200) -> Response:
+        now = app.state.now()
+        key = _flash_key(request)
+        rows = [{"u": u, "status": users.status(u, now)} for u in app.state.webdb.list_users()]
+        return _render(request, "admin_users.html", {
+            "title": "Kullanıcılar", "rows": rows, "status_names": users.STATUS_NAMES,
+            "values": values or {"name": ""}, "field_errors": errors or {},
+            "min_password": users.MIN_PASSWORD, "name_rule": users.NAME_RULE,
+            "notices": app.state.notice.pop(key),
+            "errors": (problems or []) + app.state.flash.pop(key)
+            + (["Eklenmedi: işaretli alanları düzeltin"] if errors else [])},
+            status_code=status_code)
+
+    def existing_user(name: str):
+        u = app.state.webdb.get_user(name) if users.USER_RE.fullmatch(name) else None
+        if u is None:
+            raise HTTPException(404, f"Kullanıcı bulunamadı: {name}")
+        return u
+
+    def user_page(request: Request, name: str, *, errors: dict | None = None,
+                  problems: list[str] | None = None, status_code: int = 200) -> Response:
+        u = existing_user(name)
+        key = _flash_key(request)
+        return _render(request, "admin_user.html", {
+            "title": f"Kullanıcı: {u.name}", "u": u,
+            "status": users.status(u, app.state.now()), "status_names": users.STATUS_NAMES,
+            "field_errors": errors or {}, "min_password": users.MIN_PASSWORD,
+            "notices": app.state.notice.pop(key),
+            "errors": (problems or []) + app.state.flash.pop(key)
+            + (["Kaydedilmedi: işaretli alanları düzeltin"] if errors else [])},
+            status_code=status_code)
+
+    def user_done(request: Request, actor: str, action: str, name: str, notice: str,
+                  to: str | None = None) -> RedirectResponse:
+        app.state.webdb.audit(actor, action, None, name)
+        app.state.notice.add(_flash_key(request), notice)
+        return RedirectResponse(to or f"/admin/users/{name}", status_code=303)
+
+    @app.get("/admin")
+    def admin(request: Request, user: str = Depends(require_user)):
+        return RedirectResponse("/admin/users", status_code=303)
+
+    @app.get("/admin/users")
+    def admin_users(request: Request, user: str = Depends(require_user)):
+        return users_page(request)
+
+    @app.post("/admin/users")
+    async def admin_user_add(request: Request, user: str = Depends(require_csrf)):
+        form = form_strs(await request.form())
+        name = form.get("name", "").strip()
+        try:
+            users.add_user(app.state.webdb, name, form.get("password", ""),
+                           form.get("password2", ""), app.state.now())
+        except users.FormError as exc:
+            return users_page(request, values={"name": name}, errors=exc.errors,
+                              status_code=422)
+        return user_done(request, user, "user_add", name,
+                         f"Kullanıcı eklendi: {name} (ilk girişte parolasını değiştirecek)",
+                         to="/admin/users")
+
+    @app.get("/admin/users/{name}")
+    def admin_user(request: Request, name: str, user: str = Depends(require_user)):
+        return user_page(request, name)
+
+    @app.post("/admin/users/{name}/reset")
+    async def admin_user_reset(request: Request, name: str, user: str = Depends(require_csrf)):
+        existing_user(name)
+        form = form_strs(await request.form())
+        try:
+            users.reset_password(app.state.webdb, user, name, form.get("password", ""),
+                                 form.get("password2", ""))
+        except users.FormError as exc:
+            return user_page(request, name, errors=exc.errors, status_code=422)
+        except users.UserError as exc:
+            return user_page(request, name, problems=[str(exc)], status_code=409)
+        return user_done(request, user, "user_reset", name,
+                         f"Parola sıfırlandı: {name}; oturumları kapatıldı, ilk girişte "
+                         "değiştirecek")
+
+    @app.post("/admin/users/{name}/{action}")
+    def admin_user_action(request: Request, name: str, action: str,
+                          user: str = Depends(require_csrf)):
+        if action not in ("disable", "enable", "unlock"):
+            raise HTTPException(404, "Sayfa bulunamadı")
+        existing_user(name)
+        try:
+            if action == "unlock":
+                users.unlock(app.state.webdb, name)
+            else:
+                users.set_active(app.state.webdb, user, name, action == "enable")
+        except users.UserError as exc:
+            return user_page(request, name, problems=[str(exc)], status_code=409)
+        notice = {"disable": f"Kapatıldı: {name}; oturumları kapatıldı",
+                  "enable": f"Açıldı: {name}", "unlock": f"Kilit açıldı: {name}"}[action]
+        return user_done(request, user, f"user_{action}", name, notice)
+
+    def password_page(request: Request, *, errors: dict | None = None,
+                      status_code: int = 200) -> Response:
+        return _render(request, "password.html", {
+            "title": "Parolamı değiştir", "field_errors": errors or {},
+            "min_password": users.MIN_PASSWORD,
+            "notices": app.state.notice.pop(_flash_key(request)),
+            "errors": ["Değiştirilmedi: işaretli alanları düzeltin"] if errors else []},
+            status_code=status_code)
+
+    @app.get("/password")
+    def password_get(request: Request, user: str = Depends(require_user)):
+        return password_page(request)
+
+    @app.post("/password")
+    async def password_post(request: Request, user: str = Depends(require_csrf)):
+        form = form_strs(await request.form())
+        try:
+            token, _ = users.change_password(app.state.webdb, user, form.get("current", ""),
+                                             form.get("new", ""), form.get("new2", ""),
+                                             app.state.now())
+        except users.FormError as exc:
+            return password_page(request, errors=exc.errors, status_code=422)
+        app.state.flash.pop(_flash_key(request))
+        app.state.webdb.audit(user, "password_change", None, user)
+        response = RedirectResponse("/", status_code=303)
+        _set_cookie(request, response, SESSION_COOKIE, token)
+        new_key = hashlib.sha256(token.encode()).hexdigest()
+        app.state.notice.add(new_key, "Parolanız değiştirildi; diğer oturumlarınız kapatıldı")
+        return response
 
     # --- bağlantı kurulumu ---
 

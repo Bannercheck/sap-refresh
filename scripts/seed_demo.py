@@ -10,7 +10,8 @@ Gerçek sistem gerekmez: komutlara sabit çıktı veren `FakeRunner` kullanılı
     python3 scripts/seed_demo.py --data <dizin> --empty --port 8767
         # hiç çalıştırma yok: Dashboard'un boş hali
 
-Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}, "sid": "XYZ"}.
+Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}, "sid": "XYZ",
+"temp_user": ..., "temp_password": ...} (temp_user: ilk girişte parola değiştirmesi gereken kullanıcı).
 """
 
 import argparse
@@ -19,6 +20,7 @@ import re
 import secrets
 import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,10 +30,11 @@ from app import catalog_local  # noqa: E402
 from app.engine.runner import CommandResult, FakeRunner  # noqa: E402
 from app.service import Paths, build_engine, open_store  # noqa: E402
 from app.web.auth import hash_password  # noqa: E402
-from app.web.webdb import WebDb  # noqa: E402
+from app.web.webdb import MAX_FAILURES, WebDb  # noqa: E402
 
 SID = "XYZ"
 USER = "demo"
+TEMP_USER = "yeni"
 TABLE_RE = re.compile(r'FROM "[^"]+"\."([^"]+)"')
 TABLE_OUTPUT = {
     "CVERS": 'COMPONENT,RELEASE\n"SAP_BASIS","758"\n"SAP_ABA","758"\n',
@@ -126,13 +129,27 @@ def seed(data_dir: Path, catalog_only: bool = False, empty: bool = False) -> dic
     paths = Paths(inventory=inv, catalog=ROOT / "steps", data=data_dir / "data")
     Path(paths.data).mkdir()
     password = secrets.token_urlsafe(18)
-    WebDb(Path(paths.data) / "web.db").add_user(USER, hash_password(password))
+    webdb = WebDb(Path(paths.data) / "web.db")
+    webdb.add_user(USER, hash_password(password))
+    # Yönetim > Kullanıcılar: kilitli, kapalı ve ilk girişte parola değiştirmesi gereken
+    # kullanıcılar. "yeni" kullanıcının geçici parolası da yalnızca çıktıya yazılır.
+    temp_password = secrets.token_urlsafe(18)
+    webdb.add_user(TEMP_USER, hash_password(temp_password), must_change=True)
+    for name in ("ali", "veli"):
+        webdb.add_user(name, hash_password(secrets.token_urlsafe(18)))
+    later = datetime.now(timezone.utc) + timedelta(days=1)
+    for _ in range(MAX_FAILURES):
+        webdb.record_failure("ali", later)
+    webdb.record_login(USER, datetime.now(timezone.utc))
+    webdb.set_active("veli", False)
     # Katalog ekranı: kapatılan/açılan sürüm adımları, yerel adımlar, artık olmayan bir kayıt.
     catalog_local.write_local(paths.local_catalog, LOCAL_CATALOG)
+    temp = {"temp_user": TEMP_USER, "temp_password": temp_password}
     demo = Demo(paths)
     runs: dict[str, int] = {}
     if empty:
-        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
+        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths,
+                **temp}
 
     # Tamamlanmış: bir manual adım atlanmış.
     state: dict = {}
@@ -142,7 +159,8 @@ def seed(data_dir: Path, catalog_only: bool = False, empty: bool = False) -> dic
     assert demo.drive(engine, run_id) == "DONE"
     runs["done"] = run_id
     if catalog_only:
-        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
+        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths,
+                **temp}
 
     # Hatalı adımlı: restore sonrası RFCDES değişmiş → kontrol başarısız, farkta değişiklik var.
     state = {"rfcdes_changed": True}
@@ -179,7 +197,8 @@ def seed(data_dir: Path, catalog_only: bool = False, empty: bool = False) -> dic
     demo.store.set_step(run_id, "versiyonlar", "pre", "running")
     runs["running"] = run_id
 
-    return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
+    return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths,
+                **temp}
 
 
 def main(argv: list[str] | None = None) -> int:

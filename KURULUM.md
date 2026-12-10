@@ -65,6 +65,10 @@ Kurulum sonunda kullanıcı yoksa sorulur. Sonradan:
 sudo sap-refresh user add ayse      # parola iki kez sorulur, en az 12 karakter
 ```
 
+Diğer kullanıcılar arayüzden eklenebilir (Yönetim > Kullanıcılar). Arayüze girilemiyorsa
+komut satırı kurtarma yoludur: `sudo sap-refresh user passwd <ad>`, `user unlock <ad>`,
+`user enable <ad>`, `user disable <ad>`, `user list`.
+
 ## Sertifika
 
 İlk kurulumda kendinden imzalı sertifika üretilir (CN ve SAN: makine adı, SAN: 127.0.0.1;
