@@ -1,0 +1,216 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when, icon, status_badge %}
+{% set c = counts %}
+{% block content %}
+<div class="page-head">
+  <h1>Dashboard</h1>
+  <a class="btn btn-primary" href="/runs">{{ icon("i-play") }}<span>Yeni çalıştırma</span></a>
+</div>
+
+<section aria-labelledby="stats-heading">
+  <h2 id="stats-heading" class="visually-hidden">Özet</h2>
+  <ul class="stat-grid">
+    <li class="stat panel">
+      <span class="stat-label">{{ icon("i-check") }}<span>Tamamlanan refresh</span></span>
+      <span class="stat-value num">{{ c.done }}</span>
+      <span class="stat-note">toplam <span class="num">{{ c.total }}</span> çalıştırma</span>
+    </li>
+    <li class="stat panel">
+      <span class="stat-label">{{ icon("i-play") }}<span>Açık çalıştırma</span></span>
+      <span class="stat-value num">{{ c.open }}</span>
+      <span class="stat-note">tamamlanmamış</span>
+    </li>
+    <li class="stat panel">
+      <span class="stat-label">{{ icon("i-terminal") }}<span>Otomatik işlem</span></span>
+      <span class="stat-value num">{{ c.auto }}</span>
+      <span class="stat-note">başarıyla biten adım</span>
+    </li>
+    <li class="stat panel">
+      <span class="stat-label">{{ icon("i-user") }}<span>Elle onay</span></span>
+      <span class="stat-value num">{{ c.manual }}</span>
+      <span class="stat-note">onaylanan elle adım</span>
+    </li>
+    <li class="stat panel{% if c.failed %} stat-alert{% endif %}">
+      <span class="stat-label">{{ icon("st-failed") }}<span>Hata</span></span>
+      <span class="stat-value num">{{ c.failed }}</span>
+      <span class="stat-note">şu an başarısız adım</span>
+    </li>
+    <li class="stat panel">
+      <span class="stat-label">{{ icon("i-db") }}<span>Tanımlı sistem</span></span>
+      <span class="stat-value num">{{ c.systems }}</span>
+      <span class="stat-note">envanterde</span>
+    </li>
+  </ul>
+</section>
+
+<div class="dash-grid">
+<div class="dash-main">
+  <section class="dash-section" aria-labelledby="open-heading">
+    <h2 id="open-heading">Süren çalıştırmalar</h2>
+    {% for item in open_runs %}
+    {% set run = item.run %}
+    <article class="panel run-card" aria-labelledby="run-card-{{ run.id }}">
+      <div class="run-card-head">
+        <h3 id="run-card-{{ run.id }}">Çalıştırma <span class="num">{{ run.id }}</span> <span class="sid run-sid">{{ run.sid }}</span></h3>
+        <span class="run-state run-state-{{ run.state|lower }}">{{ state_names.get(run.state, run.state) }}</span>
+      </div>
+      <p class="step-times">Başlangıç: {{ when(run.created_at) }}</p>
+      <ol class="mini-strip" aria-label="Çalıştırma durumu">
+        {%- for st in run_states %}
+        {%- if loop.index0 < item.state_index %}
+        <li class="mini-done">{{ icon("i-check") }}<span>{{ state_names[st] }}</span><span class="visually-hidden"> (geçildi)</span></li>
+        {%- elif loop.index0 == item.state_index %}
+        <li class="mini-current" aria-current="step"><span>{{ state_names[st] }}</span></li>
+        {%- else %}
+        <li class="mini-upcoming"><span>{{ state_names[st] }}</span></li>
+        {%- endif %}
+        {%- endfor %}
+      </ol>
+      <div class="progress-row">
+        <label for="progress-{{ run.id }}">İlerleme</label>
+        <progress class="progress" id="progress-{{ run.id }}" max="{{ [item.total, 1]|max }}" value="{{ item.finished }}">{{ item.finished }} / {{ item.total }}</progress>
+        <span class="num progress-text">{{ item.finished }} / {{ item.total }} adım bitti</span>
+      </div>
+      {% if item.attention %}
+      <div class="attention">
+        <h4>Sizi bekleyen</h4>
+        <ul class="attention-list">
+          {% for a in item.attention %}
+          <li>{{ status_badge(a.status) }} <span class="step-title">{{ a.title }}</span> <span class="step-id">({{ phase_names.get(a.phase, a.phase) }})</span></li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% elif run.state == "WAIT_RESTORE" %}
+      <p class="attention-note">{{ icon("i-warn") }}<span>Restore tamamlanınca onay bekleniyor.</span></p>
+      {% endif %}
+      <p class="form-actions"><a class="btn btn-primary" href="/runs/{{ run.id }}">{{ icon("i-arrow") }}<span>Çalıştırmaya git</span><span class="visually-hidden">: Çalıştırma {{ run.id }}</span></a></p>
+    </article>
+    {% else %}
+    <div class="panel empty-panel">
+      <p class="empty-state">Süren çalıştırma yok.</p>
+      <a class="btn" href="/runs">{{ icon("i-plus") }}<span>Yeni çalıştırma</span></a>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="dash-section" aria-labelledby="steps-heading">
+    <h2 id="steps-heading">Adımlar</h2>
+    {% if catalog.error %}
+    <p class="note">{{ icon("i-warn") }}<span>Katalog yüklenemedi; adım kartları gösterilemiyor: {{ catalog.error }}</span></p>
+    {% endif %}
+    {% for g in phases %}
+    {% if g.cards %}
+    <details class="panel step-phase"{% if g.acik_gelsin %} open{% endif %}>
+      <summary class="phase-summary">
+        <span class="phase-summary-title"><span class="phase-summary-name">{{ phase_names[g.phase] }}</span> <span class="count">{{ g.total }} adım</span></span>
+        <span class="phase-summary-meta"><span class="num">{{ g.on }}</span> açık, <span class="num">{{ g.off }}</span> kapalı</span>
+        {%- if g.failed %} <span class="badge badge-failed">{{ icon("st-failed") }}<span><span class="num">{{ g.failed }}</span> şu an başarısız</span></span>{% endif %}
+        {{ icon("i-chevron", "icon phase-chevron") }}
+      </summary>
+      <ul class="step-cards">
+        {% for card in g.cards %}
+        {% set s = card.stats %}
+        <li class="step-card{% if not card.step.enabled %} step-card-off{% endif %}">
+          <h4 class="step-card-title">{{ card.step.title }}</h4>
+          <p class="step-card-meta">
+            <span>{{ type_names.get(card.step.type, card.step.type) }}</span>
+            {% if card.step.enabled %}<span class="badge badge-ok">{{ icon("st-ok") }}<span>Açık</span></span>{% else %}<span class="badge badge-skipped">{{ icon("st-skipped") }}<span>Kapalı</span></span>{% endif %}
+            {% if card.source == "local" %}<span class="badge badge-pending">Yerel</span>{% endif %}
+          </p>
+          {% if s %}
+          <p class="step-card-runs"><span class="num">{{ s.runs }}</span> kez çalıştı</p>
+          {% if card.segments %}
+          <div class="dist" aria-hidden="true">
+            {%- for seg in card.segments %}<span class="seg seg-{{ seg.status }} w-{{ seg.width }}"></span>{% endfor -%}
+          </div>
+          {% endif %}
+          <p class="dist-legend">
+            {%- if s.ok %}<span class="legend legend-ok"><span class="num">{{ s.ok }}</span> başarılı</span>{% endif %}
+            {%- if s.failed %}<span class="legend legend-failed"><span class="num">{{ s.failed }}</span> şu an başarısız</span>{% endif %}
+            {%- if s.skipped %}<span class="legend legend-skipped"><span class="num">{{ s.skipped }}</span> atlandı</span>{% endif %}
+          </p>
+          <p class="step-card-row"><span class="fact-label">Son durum</span> {{ status_badge(s.last_status) }} {% if s.last_at %}<time datetime="{{ s.last_at }}">{{ s.last_at|fmt_short }}</time>{% endif %}</p>
+          {% if card.avg %}<p class="step-card-row"><span class="fact-label">Ortalama süre</span> <span class="num">{{ card.avg }}</span></p>{% endif %}
+          {% else %}
+          <p class="empty-state">Henüz çalışmadı</p>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    {% endfor %}
+  </section>
+</div>
+
+<aside class="dash-side" aria-label="Durum">
+  <section class="panel" aria-labelledby="tool-heading">
+    <h2 id="tool-heading">Araç durumu</h2>
+    <dl class="facts">
+      <dt>Sürüm</dt>
+      <dd class="num">{{ app_version }}</dd>
+      <dt>RFC SDK</dt>
+      <dd>
+        {% if sdk.durum == "kurulu" %}
+        <span class="badge badge-ok">{{ icon("st-ok") }}<span>Kurulu{% if sdk.surum %} ({{ sdk.surum }}){% endif %}</span></span>
+        {% elif sdk.durum == "bozuk" %}
+        <span class="badge badge-failed">{{ icon("st-failed") }}<span>Bozuk</span></span>
+        {% else %}
+        <span class="badge badge-waiting">{{ icon("i-warn") }}<span>Eksik</span></span>
+        {% endif %}
+        <span class="fact-sub"><code>{{ sdk.yol }}</code></span>
+        {% if sdk.neden %}<span class="fact-sub">{{ sdk.neden }}</span>{% endif %}
+        {% if sdk.durum != "kurulu" %}<span class="fact-sub">SDK'yı <code>{{ default_sdk_home }}</code> altına açın ya da kurulumda <code>install.sh --rfcsdk &lt;yol&gt;</code> verin. Şu an hiçbir adım SDK'yı kullanmıyor.</span>{% endif %}
+      </dd>
+      <dt>Katalog</dt>
+      <dd>
+        {% if catalog.error %}
+        <span class="badge badge-failed">{{ icon("st-failed") }}<span>Yüklenemedi</span></span>
+        {% else %}
+        <span><span class="num">{{ catalog.on }}</span> açık, <span class="num">{{ catalog.off }}</span> kapalı, <span class="num">{{ catalog.local }}</span> yerel adım</span>
+        {% endif %}
+        <a href="/catalog">Katalog<span class="visually-hidden"> ekranına git</span></a>
+      </dd>
+    </dl>
+  </section>
+
+  <section class="panel" aria-labelledby="sys-heading">
+    <h2 id="sys-heading">Sistemler</h2>
+    {% if systems %}
+    <ul class="side-list">
+      {% for item in systems %}
+      <li>
+        <a class="sid" href="/systems/{{ item.sid }}">{{ item.sid }}</a>
+        {% if item.run %}
+        <span class="side-run"><a class="num" href="/runs/{{ item.run.id }}">Çalıştırma {{ item.run.id }}</a> <span class="run-state run-state-{{ item.run.state|lower }}">{{ state_names.get(item.run.state, item.run.state) }}</span></span>
+        {% else %}
+        <span class="table-note">Henüz çalıştırma yok</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty-state">Envanterde sistem yok.</p>
+    <a class="btn" href="/systems/new">{{ icon("i-plus") }}<span>Sistem ekle</span></a>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="audit-heading">
+    <h2 id="audit-heading">Son işlemler</h2>
+    {% if audit %}
+    <ol class="side-list audit-list">
+      {% for a in audit %}
+      <li>
+        <span class="audit-what"><strong>{{ action_names.get(a.action, a.action) }}</strong>{% if a.run_id %} · <a class="num" href="/runs/{{ a.run_id }}/audit">Çalıştırma {{ a.run_id }}</a>{% endif %}</span>
+        <span class="step-times">{{ a.user }} · {{ when(a.at) }}</span>
+        {% if a.detail %}<span class="audit-detail">{{ a.detail|truncate(120) }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty-state">İşlem kaydı boş.</p>
+    {% endif %}
+  </section>
+</aside>
+</div>
+{% endblock %}

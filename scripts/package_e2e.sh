@@ -2,7 +2,8 @@
 # Paketin uçtan uca sınaması (root gerekmez, systemd'siz): derle -> geçici köke kur ->
 # kullanıcı ekle -> TLS ile sun -> meşgulken güncelleme reddi -> güncelle -> bozuk paketle
 # güncelle (otomatik geri dönüş) -> güncelleme sırasında SIGINT (geri dönüş) -> --rollback ->
-# aynı sürümle güncelleme reddi -> yapılandırma/yol denetimleri -> kaldırma. Parola rastgele
+# aynı sürümle güncelleme reddi -> yapılandırma/yol denetimleri -> RFC SDK (--rfcsdk var/yok,
+# güncelleme ve geri dönüşte korunması) -> kaldırma. Parola rastgele
 # üretilir ve hiçbir yere yazdırılmaz.
 #
 #   scripts/package_e2e.sh            # geçici dizin: $TMPDIR altında, sonda silinir
@@ -98,7 +99,7 @@ PKGD=$(repack "$PKG2" "$V2" ".gizli" "$WORK/nokta")
 step "kurulum: install.sh --root --no-systemd --no-user"
 mkdir -p "$WORK/x1"
 tar -xzf "$PKG1" -C "$WORK/x1"
-"$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null
+"$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null 2>&1 | tee "$WORK/kurulum.out"
 cert_sum=$(sha256sum "$TLS/cert.pem")
 "$WORK/x1/sap-refresh-$V1/install.sh" --root "$R" --no-systemd --no-user </dev/null >/dev/null
 [[ $(sha256sum "$TLS/cert.pem") == "$cert_sum" ]] || fail "yeniden kurulum sertifikayı değiştirdi"
@@ -134,6 +135,69 @@ rc=0; SAP_REFRESH_STATE_DIR=/opt/sap-refresh "$R/opt/sap-refresh/current/uninsta
 [[ -d $R/opt/sap-refresh/current/app ]] || fail "uninstall reddederken bir şey sildi"
 echo "yabancı dizin, /opt, boşluklu yol ve iç içe kod/veri dizini reddedildi"
 
+step "RFC SDK yok: uyarı, kurulum sürer, birimde SAPNWRFC_HOME yok, istenen yol hatırlanır"
+INST="$WORK/x1/sap-refresh-$V1/install.sh"
+CONFF=$R/etc/sap-refresh/sap-refresh.conf
+PYI=$R/opt/sap-refresh/current/python/bin/python3
+DB=$R/var/lib/sap-refresh/data/state.db
+conf_sdk() { grep -qx ": \"\${SAP_REFRESH_RFCSDK:=$1}\"" "$CONFF"; }
+grep -q "RFC SDK bulunamadı: /usr/local/sap/nwrfcsdk/lib/libsapnwrfc.so yok" "$WORK/kurulum.out" \
+  || fail "SDK yokken uyarı yazılmadı"
+! grep -q '^Environment=SAPNWRFC_HOME' "$UNITF" || fail "SDK yokken birime SAPNWRFC_HOME yazıldı"
+conf_sdk /usr/local/sap/nwrfcsdk || fail "conf'ta varsayılan SDK yolu yok"
+rc=0; "$INST" --root "$R" --no-systemd --no-user --rfcsdk /opt/nwrfcsdk </dev/null >"$WORK/sdk-yok.out" 2>&1 || rc=$?
+{ ((rc == 0)) && grep -q "RFC SDK bulunamadı: /opt/nwrfcsdk/lib/libsapnwrfc.so" "$WORK/sdk-yok.out"; } \
+  || fail "--rfcsdk olmayan yol: çıkış $rc ya da uyarı yok"
+conf_sdk /opt/nwrfcsdk || fail "istenen (henüz olmayan) SDK yolu conf'a yazılmadı"
+! grep -q '^Environment=SAPNWRFC_HOME' "$UNITF" || fail "bulunmayan SDK birime yazıldı"
+! grep -q "birim değişti" "$WORK/sdk-yok.out" || fail "birim değişmediği halde yeniden başlatma kararı verildi"
+"$INST" --root "$R" --no-systemd --no-user </dev/null >"$WORK/sdk-yok2.out" 2>&1
+grep -q "RFC SDK bulunamadı: /opt/nwrfcsdk/lib/libsapnwrfc.so" "$WORK/sdk-yok2.out" \
+  || fail "--rfcsdk'sız yeniden kurulum istenen yolu unuttu"
+for bad in 'opt/göreli' '/opt/a%h'; do
+  rc=0; "$INST" --root "$R" --no-systemd --no-user --rfcsdk "$bad" </dev/null >/dev/null 2>&1 || rc=$?
+  ((rc != 0)) || fail "--rfcsdk $bad kabul edildi"
+done
+rc=0; SAP_REFRESH_STATE_DIR='/var/lib/a%i' "$INST" --root "$WORK/yabanci" --no-systemd --no-user \
+  </dev/null >/dev/null 2>&1 || rc=$?
+((rc != 0)) || fail "% içeren veri dizini kabul edildi"
+rc=0; env -i "$SR" rfcsdk >"$WORK/sdk-cli.out" || rc=$?
+{ ((rc == 1)) && grep -q "RFC SDK: Eksik" "$WORK/sdk-cli.out"; } || fail "sap-refresh rfcsdk Eksik demedi"
+echo "uyarı verildi, kurulum sürdü (çıkış 0); istenen yol conf'ta; göreli ve % içeren yol reddedildi; CLI: Eksik"
+
+step "RFC SDK gelir, birim değişir, adım çalışıyor: yeniden başlatma yok, uyarı"
+mkdir -p "$R/opt/nwrfcsdk/lib"
+echo "sahte" > "$R/opt/nwrfcsdk/lib/libsapnwrfc.so"
+BUSY_RID=$("$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); r = s.create_run("XYZ", [("a", "pre")]); s.set_step(r, "a", "pre", "running"); print(r)' "$DB")
+"$INST" --root "$R" --no-systemd --no-user </dev/null >"$WORK/sdk-var.out" 2>&1 || fail "SDK ile yeniden kurulum başarısız"
+grep -q "RFC SDK bulundu: /opt/nwrfcsdk" "$WORK/sdk-var.out" || fail "SDK bulundu notu yok"
+grep -q "birim değişti ama çalışan adım var; servis yeniden başlatılmadı. Adım bitince servisi şu komutla yeniden başlatın: systemctl restart sap-refresh" \
+  "$WORK/sdk-var.out" || fail "meşgulken yeniden başlatma uyarısı yok"
+sdk_ok() {  # birim ve conf SDK ayarını taşıyor mu
+  grep -qx "Environment=SAPNWRFC_HOME=$R/opt/nwrfcsdk" "$UNITF" && conf_sdk /opt/nwrfcsdk
+}
+sdk_ok || fail "birim ya da conf'ta SDK ayarı yok"
+"$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); r = int(sys.argv[2]); s.set_step(r, "a", "pre", "ok"); s.set_run_state(r, "DONE")' "$DB" "$BUSY_RID"
+echo "birim ve conf yazıldı; çalışan adım varken servis yeniden başlatılmadı, uyarı verildi"
+
+step "birim değişir, boşta: yeniden başlatma kararı; birim aynıysa karar yok"
+"$INST" --root "$R" --no-systemd --no-user --rfcsdk /opt/baska-sdk </dev/null >"$WORK/sdk-bos.out" 2>&1
+grep -q "birim değişti; systemd yok (--no-systemd): servis çalışıyorsa şu komutla yeniden başlatın" "$WORK/sdk-bos.out" \
+  || fail "boştayken birim değişince karar notu yok"
+"$INST" --root "$R" --no-systemd --no-user --rfcsdk /opt/nwrfcsdk </dev/null >"$WORK/sdk-bos2.out" 2>&1
+grep -q "birim değişti; systemd yok" "$WORK/sdk-bos2.out" || fail "SDK geri gelince karar notu yok"
+sdk_ok || fail "SDK ayarı geri gelmedi"
+"$INST" --root "$R" --no-systemd --no-user </dev/null >"$WORK/sdk-ayni.out" 2>&1
+! grep -q "birim değişti" "$WORK/sdk-ayni.out" || fail "birim aynıyken yeniden başlatma kararı verildi"
+sdk_ok || fail "--rfcsdk'sız yeniden kurulum SDK ayarını sildi"
+rc=0; env -i "$SR" rfcsdk >"$WORK/sdk-cli.out" || rc=$?
+{ ((rc == 1)) && grep -q "RFC SDK: Bozuk" "$WORK/sdk-cli.out" && grep -q "yol: $R/opt/nwrfcsdk" "$WORK/sdk-cli.out"; } \
+  || fail "sarmalayıcı SAPNWRFC_HOME'u geçirmedi ya da durum Bozuk değil"
+sed -n '/^Environment=SAPNWRFC_HOME/p' "$UNITF" | sed 's/^/  birim: /'
+echo "boşta: karar notu verildi; birim aynıyken karar yok; CLI: Bozuk (çıkış 1)"
+
 step "sarmalayıcı: env -i sap-refresh version"
 got=$(env -i "$SR" version)
 echo "$got"
@@ -154,10 +218,8 @@ echo "/login: $code"
 [[ $code == 200 ]] || fail "/login $code"
 
 step "meşgulken güncelleme reddi: servis hiç durmamalı"
-PYI=$R/opt/sap-refresh/current/python/bin/python3
-DB=$R/var/lib/sap-refresh/data/state.db
-"$PYI" -I -c 'import sys; from app.engine.store import Store
-s = Store(sys.argv[1]); r = s.create_run("XYZ", [("a", "pre")]); s.set_step(r, "a", "pre", "running")' "$DB"
+RID1=$("$PYI" -I -c 'import sys; from app.engine.store import Store
+s = Store(sys.argv[1]); r = s.create_run("XYZ", [("a", "pre")]); s.set_step(r, "a", "pre", "running"); print(r)' "$DB")
 pid_before=$(<"$PIDFILE")
 rc=0
 "$UPD" --root "$R" --no-systemd "$PKG2" >"$WORK/mesgul.out" 2>&1 || rc=$?
@@ -170,7 +232,7 @@ wait_version "$V1" || fail "meşgul reddinden sonra servis ayakta değil"
 
 [[ ! -e $R/opt/sap-refresh/releases/$V2 ]] || fail "meşgulken sürüm dizini açıldı"
 "$PYI" -I -c 'import sys; from app.engine.store import Store
-s = Store(sys.argv[1]); s.set_step(1, "a", "pre", "ok"); s.set_run_state(1, "DONE")' "$DB"
+s = Store(sys.argv[1]); r = int(sys.argv[2]); s.set_step(r, "a", "pre", "ok"); s.set_run_state(r, "DONE")' "$DB" "$RID1"
 echo "reddedildi; servis süreci değişmedi (pid $pid_before)"
 
 step "güncelleme: $V1 -> $V2"
@@ -179,6 +241,8 @@ echo "healthz: $(healthz)"
 wait_version "$V2" || fail "güncelleme sonrası sürüm $V2 değil"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı güncellemede kayboldu"
 echo "kullanıcı hâlâ var: e2e"
+sdk_ok || fail "güncelleme RFC SDK ayarını korumadı"
+echo "RFC SDK ayarı (birim ve conf) korundu"
 
 step "bozuk paketle güncelleme: $V2 -> $VB (geri dönüş beklenir)"
 rc=0
@@ -229,6 +293,7 @@ step "--rollback: $V2 -> $V1"
 wait_version "$V1" || fail "rollback sonrası $V1 değil"
 echo "healthz: $(healthz)"
 env -i "$SR" user list | grep -qx e2e || fail "kullanıcı rollback'te kayboldu"
+sdk_ok || fail "--rollback RFC SDK ayarını korumadı"
 
 step "aynı sürümle güncelleme reddi"
 for p in "$PKG1" "$PKG2"; do

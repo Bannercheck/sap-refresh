@@ -39,6 +39,24 @@ işaretsiz bir dizine kurmaz, `uninstall.sh` da işaretsiz dizini silmez.
 Envanter: `/var/lib/sap-refresh/inventory/ORNEK.yaml` dosyasını `<SID>.yaml` olarak kopyalayıp
 doldurun (`sudo -u saprefresh cp ...`). Komutlar: `sudo sap-refresh plan --sid C4Q` vb.
 
+## SAP NW RFC SDK
+
+SDK pakete dahil değildir; SAP'den indirip açın. Varsayılan yer `/usr/local/sap/nwrfcsdk`
+(`lib/libsapnwrfc.so` bu dizinin altında olmalı). Başka bir yere açtıysanız:
+
+```sh
+sudo ./install.sh --rfcsdk /opt/sap/nwrfcsdk
+```
+
+İstenen yol `sap-refresh.conf`'a (`SAP_REFRESH_RFCSDK`) her durumda yazılır; sonraki kurulum ve
+güncelleme aynı yola bakar. Kütüphane bulunursa birime `Environment=SAPNWRFC_HOME=<yol>` yazılır;
+bulunamazsa kurulum uyarı verip sürer (çıkış 0). SDK'yı sonradan açınca `sudo ./install.sh`'ı
+yeniden çalıştırın: birim değiştiyse ve çalışan adım yoksa servis yeniden başlatılır; çalışan adım
+varsa başlatılmaz, adım bitince `sudo systemctl restart sap-refresh` ile siz başlatırsınız.
+Yollarda `%` kabul edilmez (systemd özel ifadesi).
+Durum: `sudo sap-refresh rfcsdk` (Kurulu ve sürüm / Eksik / Bozuk ve neden) ya da Dashboard'daki
+Araç durumu kartı. Şu an SDK'yı kullanan adım yok.
+
 ## İlk kullanıcı
 
 Kurulum sonunda kullanıcı yoksa sorulur. Sonradan:
@@ -93,6 +111,10 @@ Son 3 sürüm ve son 5 yedek saklanır. Durum: `sudo sap-refresh-update --status
 Yedek yalnızca `state.db` ve `web.db`'yi kapsar. Envanter (`inventory/`), SSH anahtarları
 (`data/keys/`) ve onaylı parmak izleri (`data/known_hosts`) sürümden bağımsız veri dizininde
 (`/var/lib/sap-refresh/`) durur, güncellemede değişmez ve yedeğe girmez; bunları ayrıca yedekleyin.
+Katalog ekranında yapılan yerel katalog değişiklikleri (kapatılan/açılan adımlar, elle eklenen
+adımlar) de veri dizinindedir (`/var/lib/sap-refresh/data/katalog_yerel.yaml`); güncellemede korunur,
+yedeğe girmez. Yeni sürümde kalkan bir adıma ait yerel kayıt Katalog ekranında "artık yok" olarak
+görünür.
 
 `sap-refresh.conf` yalnızca sahibi root ise ve grup/diğerleri yazamıyorsa okunur. Kod ve veri
 dizinleri aynı ya da iç içe olamaz.

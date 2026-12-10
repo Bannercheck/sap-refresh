@@ -48,9 +48,10 @@ function freePort() {
   });
 }
 
-function startServer(dataDir, port) {
+function startServer(dataDir, port, extra = []) {
   const child = spawn("python3", [path.join(ROOT, "scripts", "seed_demo.py"),
-    "--data", dataDir, "--port", String(port)], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    "--data", dataDir, "--port", String(port), ...extra],
+    { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (d) => { stderr += d; });
   const seeded = new Promise((resolve, reject) => {
@@ -85,7 +86,7 @@ function audit() {
     if (el.id) s += `#${el.id}`;
     const cls = (el.getAttribute("class") || "").trim().split(/\s+/).filter(Boolean);
     if (cls.length) s += "." + cls.slice(0, 2).join(".");
-    const text = (el.innerText || el.value || el.getAttribute("aria-label") || "").trim()
+    const text = String(el.innerText || el.value || el.getAttribute("aria-label") || "").trim()
       .replace(/\s+/g, " ").slice(0, 40);
     return text ? `${s} "${text}"` : s;
   };
@@ -228,14 +229,28 @@ async function main() {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const { child, seeded } = startServer(path.join(tmp, "demo"), port);
+  // Katalog ekranının kilitsiz hali: açık çalıştırması olmayan ikinci demo sunucu.
+  const port2 = await freePort();
+  const base2 = `http://127.0.0.1:${port2}`;
+  const server2 = startServer(path.join(tmp, "demo-catalog"), port2, ["--catalog-only"]);
+  // Dashboard'un boş hali: hiç çalıştırması olmayan üçüncü demo sunucu.
+  const port3 = await freePort();
+  const base3 = `http://127.0.0.1:${port3}`;
+  const server3 = startServer(path.join(tmp, "demo-empty"), port3, ["--empty"]);
   let browser;
   let violations = 0;
   try {
     const demo = await seeded;
+    const demo2 = await server2.seeded;
+    const demo3 = await server3.seeded;
     await waitHttp(`${base}/login`, 30000);
+    await waitHttp(`${base2}/login`, 30000);
+    await waitHttp(`${base3}/login`, 30000);
     const r = demo.runs;
     const pages = [
-      ["runs", "/"],
+      // Dashboard fazları <details>: checkWithDetails kapalı hâli, sonra hepsi açık hâli (-details) denetler.
+      ["dashboard-running", "/"],
+      ["runs", "/runs"],
       ["run-waiting", `/runs/${r.waiting}`],
       ["run-failed", `/runs/${r.failed}`],
       ["run-restore", `/runs/${r.restore}`],
@@ -247,6 +262,8 @@ async function main() {
       ["systems", "/systems"],
       ["system-new", "/systems/new"],
       ["system-edit", `/systems/${demo.sid}`],
+      ["catalog-locked", "/catalog"],
+      ["catalog-step-locked", "/catalog/local/yerel_lisans_kontrolu"],
     ];
     browser = await chromium.launch();
     for (const width of WIDTHS) {
@@ -259,7 +276,8 @@ async function main() {
         // expectStatus: sayfanın bilerek döndüğü HTTP durumu (ör. hatalı form 422); tarayıcının
         // bu durum için yazdığı konsol satırı ihlal sayılmaz.
         const check = async (name, url, expectStatus) => {
-          if (url) await page.goto(base + url, { waitUntil: "networkidle" });
+          if (url) await page.goto(url.startsWith("http") ? url : base + url,
+            { waitUntil: "networkidle" });
           const found = await page.evaluate(audit);
           for (const e of errors.splice(0)) {
             if (expectStatus && e.includes(`status of ${expectStatus} `)) continue;
@@ -282,7 +300,7 @@ async function main() {
         await page.fill("#username", demo.user);
         await page.fill("#password", demo.password);
         await Promise.all([page.waitForURL(`${base}/`), page.click("button[type=submit]")]);
-        for (const [name, url] of pages) {
+        const checkWithDetails = async (name, url) => {
           await check(name, url);
           const opened = await page.evaluate(() => {
             const closed = [...document.querySelectorAll("details:not([open])")];
@@ -290,7 +308,8 @@ async function main() {
             return closed.length;
           });
           if (opened) await check(`${name}-details`);
-        }
+        };
+        for (const [name, url] of pages) await checkWithDetails(name, url);
         // Hatalı form: geçersiz değerlerle gönderilir; alan bazında hatalar ve korunan değerler.
         await page.goto(`${base}/systems/new`, { waitUntil: "networkidle" });
         await page.fill("#f-sid", "x1");
@@ -310,12 +329,42 @@ async function main() {
         await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
           page.click("form[action$='/test'] button[type=submit]")]);
         await check("system-test-error");
+        // Katalog (kilitsiz, ikinci sunucu). Çerezler porta bağlı olmadığından oturum
+        // burada ikinci sunucuya geçer; bu bağlamın son adımıdır.
+        await page.goto(`${base2}/login`, { waitUntil: "networkidle" });
+        await page.fill("#username", demo2.user);
+        await page.fill("#password", demo2.password);
+        await Promise.all([page.waitForURL(`${base2}/`), page.click("button[type=submit]")]);
+        await checkWithDetails("catalog", `${base2}/catalog`);
+        await checkWithDetails("catalog-step", `${base2}/catalog/local/yerel_lisans_kontrolu`);
+        // Hatalı form: alan bazında hatalar (422); hiçbir şey kaydedilmez.
+        await page.goto(`${base2}/catalog`, { waitUntil: "networkidle" });
+        await page.fill("#f-title", "ab");
+        await page.selectOption("#f-phase", "pre");
+        await page.selectOption("#f-after", "scc4");
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form.catalog-form button[type=submit]")]);
+        await check("catalog-errors", null, 422);
+        // Bağımlılık reddi: rfc_import açıkken rfc_export kapatılamaz (hata bandı, 422).
+        await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }),
+          page.click("form[action='/catalog/steps/rfc_export/disable'] button[type=submit]")]);
+        await check("catalog-dependency-error", null, 422);
+        // Dashboard dolu, süren çalıştırma yok (yalnızca tamamlanmış çalıştırma).
+        await checkWithDetails("dashboard-done", `${base2}/`);
+        // Dashboard boş: hiç çalıştırma yok (üçüncü sunucu).
+        await page.goto(`${base3}/login`, { waitUntil: "networkidle" });
+        await page.fill("#username", demo3.user);
+        await page.fill("#password", demo3.password);
+        await Promise.all([page.waitForURL(`${base3}/`), page.click("button[type=submit]")]);
+        await checkWithDetails("dashboard-empty", `${base3}/`);
         await ctx.close();
       }
     }
   } finally {
     if (browser) await browser.close();
     child.kill("SIGTERM");
+    server2.child.kill("SIGTERM");
+    server3.child.kill("SIGTERM");
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log(`\n${violations} ihlal; ekran görüntüleri: ${args.out}`);

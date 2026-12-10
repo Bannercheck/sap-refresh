@@ -57,6 +57,23 @@ class StepRow:
     finished_at: str | None
 
 
+@dataclass(frozen=True)
+class StepStats:
+    """Bir adımın (adım, faz) tüm çalıştırmalardaki özeti; bekleyen (pending) satırlar sayılmaz."""
+    step_id: str
+    phase: str
+    runs: int
+    ok: int
+    failed: int
+    skipped: int
+    waiting: int
+    running: int
+    avg_seconds: float | None   # started_at ve finished_at olan başarılı (ok) satırların ortalaması
+    last_status: str
+    last_at: str | None
+    last_run_id: int
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -146,3 +163,37 @@ class Store:
             )
         if cur.rowcount == 0:
             raise KeyError((run_id, step_id, phase))
+
+    # --- salt okunur özetler (Dashboard): çalıştırma sayısından bağımsız, sabit sayıda sorgu ---
+
+    def step_summary(self) -> dict[tuple[str, str], StepStats]:
+        """(adım, faz) → StepStats; tek bağlantıda iki toplu sorgu."""
+        with self._tx() as c:
+            totals = c.execute(
+                "SELECT step_id, phase, COUNT(*), SUM(status = 'ok'), SUM(status = 'failed'),"
+                " SUM(status = 'skipped'), SUM(status = 'waiting'), SUM(status = 'running'),"
+                " AVG(CASE WHEN status = 'ok' AND started_at IS NOT NULL AND finished_at IS NOT NULL"
+                "     THEN (julianday(finished_at) - julianday(started_at)) * 86400 END)"
+                " FROM steps WHERE status != 'pending' GROUP BY step_id, phase").fetchall()
+            last = c.execute(
+                "SELECT s.step_id, s.phase, s.status, COALESCE(s.finished_at, s.started_at),"
+                " s.run_id FROM steps s JOIN (SELECT step_id, phase, MAX(run_id) AS run_id"
+                " FROM steps WHERE status != 'pending' GROUP BY step_id, phase) m"
+                " ON s.step_id = m.step_id AND s.phase = m.phase AND s.run_id = m.run_id"
+            ).fetchall()
+        latest = {(r[0], r[1]): r[2:] for r in last}
+        out = {}
+        for step_id, phase, runs, ok, failed, skipped, waiting, running, avg in totals:
+            status, at, run_id = latest[(step_id, phase)]
+            out[(step_id, phase)] = StepStats(step_id, phase, runs, ok, failed, skipped, waiting,
+                                              running, avg, status, at, run_id)
+        return out
+
+    def open_run_steps(self) -> list[StepRow]:
+        """Tamamlanmamış (DONE olmayan) tüm çalıştırmaların adımları; tek sorgu."""
+        with self._tx() as c:
+            rows = c.execute(
+                "SELECT run_id, step_id, phase, seq, status, message, started_at, finished_at"
+                " FROM steps WHERE run_id IN (SELECT id FROM runs WHERE state != 'DONE')"
+                " ORDER BY run_id, seq").fetchall()
+        return [StepRow(*r) for r in rows]

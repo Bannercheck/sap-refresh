@@ -233,7 +233,7 @@ def test_security_headers_on_redirect(client):
 
 
 def test_no_inline_script_or_style(auth, run_id):
-    for url in ("/login", "/", f"/runs/{run_id}", f"/runs/{run_id}/report"):
+    for url in ("/login", "/", "/runs", f"/runs/{run_id}", f"/runs/{run_id}/report"):
         html = auth.get(url).text
         assert not re.search(r"<script(?![^>]*\bsrc=)", html), url
         assert "<style" not in html and " style=" not in html, url
@@ -242,7 +242,7 @@ def test_no_inline_script_or_style(auth, run_id):
 # --- görüntüleme ---
 
 def test_runs_list(auth, run_id):
-    r = auth.get("/")
+    r = auth.get("/runs")
     assert r.status_code == 200
     assert "XYZ" in r.text and "Ön hazırlık" in r.text and f'href="/runs/{run_id}"' in r.text
     assert USER in r.text   # başlatan

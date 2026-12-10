@@ -13,8 +13,8 @@ note() { echo "==> $*"; }
 valid_path() {
   local name=$1 v=$2
   [[ $v == /* ]] || die "$name mutlak yol olmalı: $v"
-  [[ $v != *[\$\`\'\"\\\#\&[:space:]]* ]] \
-    || die "$name içinde \$, ters tırnak, tırnak, boşluk ya da yeni satır olamaz: $v"
+  [[ $v != *[\$\`\'\"\\\#\&%[:space:]]* ]] \
+    || die "$name içinde \$, ters tırnak, tırnak, %, boşluk ya da yeni satır olamaz: $v"
   [[ $v == / || ( $v != *//* && $v != */ && /$v/ != */./* && /$v/ != */../* ) ]] \
     || die "$name düz bir yol olmalı (., .., // ya da sonda / olmaz): $v"
   if [[ ${3:-} == silinebilir ]]; then

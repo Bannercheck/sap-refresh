@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block content %}
+<h1>Yerel adım: {{ step.title }}</h1>
+<p class="back-link"><a class="btn btn-ghost" href="/catalog">{{ icon("i-back") }}<span>Kataloğa dön</span></a></p>
+{% include "_catalog_lock.html" %}
+<section class="panel catalog-add" aria-labelledby="step-heading">
+  <h2 id="step-heading">Adım <code class="step-id">{{ step.id }}</code></h2>
+  {% if lock_runs %}
+  <dl class="summary">
+    <dt>Başlık</dt><dd>{{ step.title }}</dd>
+    <dt>Aşama</dt><dd>{{ phase_names.get(step.phase, step.phase) }}</dd>
+    <dt>Şu adımdan sonra</dt><dd>{{ step.after or "Aşamanın sonuna" }}</dd>
+    <dt>Talimat</dt><dd class="step-message">{{ step.instructions }}</dd>
+  </dl>
+  {% else %}
+  {% with form_action="/catalog/local/" ~ step.id, submit_label="Kaydet", submit_icon="i-save" %}{% include "_catalog_form.html" %}{% endwith %}
+  {% endif %}
+</section>
+{% if not lock_runs %}
+<section class="panel catalog-delete" aria-labelledby="delete-heading">
+  <h2 id="delete-heading">Adımı sil</h2>
+  <details class="skip-details">
+    <summary class="btn btn-danger-outline">{{ icon("i-skip") }}<span>Sil</span><span class="visually-hidden">: {{ step.title }}</span></summary>
+    <form class="action-form skip-form" method="post" action="/catalog/local/{{ step.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <p><strong>{{ step.title }}</strong> (<code>{{ step.id }}</code>) katalogdan kalıcı olarak silinir. Bu adımdan sonra gelecek şekilde konmuş yerel adımlar aşamanın sonuna düşer.</p>
+      <p class="form-actions"><button class="btn btn-danger" type="submit">{{ icon("i-skip") }}<span>Evet, sil</span></button></p>
+    </form>
+  </details>
+</section>
+{% endif %}
+{% endblock %}

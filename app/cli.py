@@ -8,15 +8,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from app import cli_ops
+from app import catalog_local, cli_ops
 from app.dbschema import SchemaError
-from app.engine.catalog import CatalogError, StepDef, load_catalog
+from app.engine.catalog import CatalogError, StepDef, check_dependencies, load_catalog
 from app.engine.engine import Engine, EngineError
 from app.engine.inventory import InventoryError, System
 from app.engine.runner import Runner, SSHRunner
 from app.engine.store import Store
 from app.service import (STATE_NAMES, NoConnection, Paths, ServiceError, list_sids,
-                         load_system_for, open_store, read_diff, with_known_hosts)
+                         load_catalog_full, load_system_for, open_store, read_diff,
+                         with_known_hosts)
 from app.steps import HANDLERS
 from app.systems import FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system
 from app.web.auth import hash_password
@@ -74,6 +75,10 @@ def _parser() -> argparse.ArgumentParser:
         dest="system_command", required=True)
     sy.add_parser("list", help="sistemleri listele")
     sy.add_parser("add", help="sistem ekle (alanlar tek tek sorulur)")
+
+    ca = sub.add_parser("catalog", help="birleşik adım kataloğu (salt okunur)").add_subparsers(
+        dest="catalog_command", required=True)
+    ca.add_parser("list", help="adımları listele: id, tür, fazlar, Açık/Kapalı, kaynak")
 
     s = sub.add_parser("serve", help="web arayüzünü başlat")
     s.add_argument("--host", default=LOCALHOST, help=f"dinlenecek adres (varsayılan {LOCALHOST})")
@@ -149,6 +154,23 @@ def _system(args, paths: Paths) -> int:
     return 0
 
 
+def _catalog(paths: Paths) -> int:
+    """Salt okunur: sürüm kataloğu + yerel katman (<data>/katalog_yerel.yaml)."""
+    merged = catalog_local.merge(load_catalog(Path(paths.catalog)),
+                                 catalog_local.read_local(paths.local_catalog))
+    for s in merged.steps:
+        print(f"{s.id:<26} {catalog_local.TYPE_NAMES.get(s.type, s.type):<16} "
+              f"{','.join(s.phases):<10} {'Açık' if s.enabled else 'Kapalı':<6} "
+              f"{catalog_local.SOURCE_NAMES[merged.sources[s.id]]}")
+    for x in merged.stale:
+        print(f"{x.id:<26} yerel kayıt ({x.kind}): {x.reason}")
+    try:
+        check_dependencies(merged.steps)
+    except CatalogError as exc:
+        print(f"Uyarı: birleşik katalog geçersiz: {exc}", file=sys.stderr)
+    return 0
+
+
 def _serve(args, paths: Paths, runner_factory: Callable[[System], Runner]) -> int:
     try:
         ssl = cli_ops.tls_options(args)
@@ -193,7 +215,7 @@ def _diff_lines(data: dict) -> list[str]:
 def _run(args, runner_factory: Callable[[System], Runner]) -> int:
     paths = cli_ops.resolve_paths(args)
     runner_factory = with_known_hosts(runner_factory, paths)
-    catalog_dir, data = paths.catalog, paths.data
+    data = paths.data
     try:
         code = cli_ops.run(args, paths)
     except cli_ops.OpsError as exc:
@@ -210,6 +232,9 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
     if args.command == "serve":
         return _serve(args, paths, runner_factory)
 
+    if args.command == "catalog":
+        return _catalog(paths)
+
     # diff ve status katalog gerektirmez: bozuk bir katalog süren çalıştırmayı okunmaz yapmamalı.
     if args.command == "diff":
         diff = read_diff(paths, args.run, args.step)
@@ -222,13 +247,13 @@ def _run(args, runner_factory: Callable[[System], Runner]) -> int:
 
     if args.command == "status":
         try:
-            catalog = load_catalog(catalog_dir)
+            catalog = load_catalog_full(paths)
         except CatalogError as exc:
             print(f"Uyarı: katalog yüklenemedi, adım başlıkları gösterilmiyor: {exc}",
                   file=sys.stderr)
             catalog = []
     else:
-        catalog = load_catalog(catalog_dir)
+        catalog = load_catalog_full(paths)
 
     if args.command == "plan":
         system = load_system_for(paths, args.sid)

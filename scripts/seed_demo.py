@@ -5,6 +5,10 @@ Gerçek sistem gerekmez: komutlara sabit çıktı veren `FakeRunner` kullanılı
 
     python3 scripts/seed_demo.py --data <dizin>               # yalnızca veri üret
     python3 scripts/seed_demo.py --data <dizin> --port 8765   # üret ve 127.0.0.1'de sun
+    python3 scripts/seed_demo.py --data <dizin> --catalog-only --port 8766
+        # yalnızca tamamlanmış çalıştırma: Katalog ekranı kilitsiz (düzenlenebilir) görünür
+    python3 scripts/seed_demo.py --data <dizin> --empty --port 8767
+        # hiç çalıştırma yok: Dashboard'un boş hali
 
 Çıktının ilk satırı: {"user": ..., "password": ..., "runs": {"waiting": id, ..., "running": id}, "sid": "XYZ"}.
 """
@@ -20,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from app import catalog_local  # noqa: E402
 from app.engine.runner import CommandResult, FakeRunner  # noqa: E402
 from app.service import Paths, build_engine, open_store  # noqa: E402
 from app.web.auth import hash_password  # noqa: E402
@@ -100,7 +105,17 @@ class Demo:
         state["restored"] = True
 
 
-def seed(data_dir: Path) -> dict:
+LOCAL_CATALOG = catalog_local.LocalData(
+    disabled=("papm", "papm_kontrol", "eski_adim"),
+    enabled=("strustsso2_tablolari",),
+    steps=(catalog_local.LocalStep("yerel_lisans_kontrolu", "Lisans kontrolü (SLICENSE)", "post",
+                                   "SLICENSE ile hedef sistemin lisans anahtarını kontrol edin.",
+                                   "scc4"),
+           catalog_local.LocalStep("yerel_ekibe_haber", "Ekibe haber ver", "pre",
+                                   "Refresh başlıyor: kullanıcılara duyuru gönderin.", None)))
+
+
+def seed(data_dir: Path, catalog_only: bool = False, empty: bool = False) -> dict:
     """Veri dizinini sıfırdan kurar; demo kullanıcı ve çalıştırma numaralarını döner."""
     data_dir = data_dir.resolve()
     if data_dir.exists():
@@ -112,8 +127,12 @@ def seed(data_dir: Path) -> dict:
     Path(paths.data).mkdir()
     password = secrets.token_urlsafe(18)
     WebDb(Path(paths.data) / "web.db").add_user(USER, hash_password(password))
+    # Katalog ekranı: kapatılan/açılan sürüm adımları, yerel adımlar, artık olmayan bir kayıt.
+    catalog_local.write_local(paths.local_catalog, LOCAL_CATALOG)
     demo = Demo(paths)
     runs: dict[str, int] = {}
+    if empty:
+        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
 
     # Tamamlanmış: bir manual adım atlanmış.
     state: dict = {}
@@ -122,6 +141,8 @@ def seed(data_dir: Path) -> dict:
     demo.restore(engine, run_id, state)
     assert demo.drive(engine, run_id) == "DONE"
     runs["done"] = run_id
+    if catalog_only:
+        return {"user": USER, "password": password, "runs": runs, "sid": SID, "paths": paths}
 
     # Hatalı adımlı: restore sonrası RFCDES değişmiş → kontrol başarısız, farkta değişiklik var.
     state = {"rfcdes_changed": True}
@@ -165,8 +186,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", required=True, type=Path, help="demo veri dizini (silinip kurulur)")
     parser.add_argument("--port", type=int, help="verilirse 127.0.0.1'de sunar")
+    parser.add_argument("--catalog-only", action="store_true",
+                        help="yalnızca tamamlanmış çalıştırma (Katalog ekranı kilitsiz)")
+    parser.add_argument("--empty", action="store_true",
+                        help="hiç çalıştırma yok (Dashboard'un boş hali)")
     args = parser.parse_args(argv)
-    result = seed(args.data)
+    result = seed(args.data, catalog_only=args.catalog_only, empty=args.empty)
     paths = result.pop("paths")
     print(json.dumps(result), flush=True)
     if args.port:
@@ -177,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         app = create_app(paths, runner_factory=lambda system: make_runner({"restored": True}),
                          secure_cookies=False)
         # İş parçacığı başlatmadan "çalışıyor" görünümü: yalnızca demo çalıştırması için.
-        worker, running_id = app.state.worker, result["runs"]["running"]
+        worker, running_id = app.state.worker, result["runs"].get("running")
         real_is_running = worker.is_running
         worker.is_running = lambda rid: rid == running_id or real_is_running(rid)
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")

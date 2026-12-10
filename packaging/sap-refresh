@@ -6,10 +6,12 @@ set -euo pipefail
 APP='@PREFIX@/current'
 STATE='@STATE_DIR@'
 SVC_USER='@SVC_USER@'
+RFCSDK='@RFCSDK@'   # install.sh'nin bulduğu SAP NW RFC SDK (boş: bulunamadı)
 
 export SAP_REFRESH_DATA="$STATE/data"
 export SAP_REFRESH_INVENTORY="$STATE/inventory"
 export SAP_REFRESH_STEPS="$APP/steps"
+if [[ -n $RFCSDK && -z ${SAPNWRFC_HOME:-} ]]; then export SAPNWRFC_HOME=$RFCSDK; fi
 PY="$APP/python/bin/python3"
 [[ -x $PY ]] || { echo "Hata: kurulu sürüm bulunamadı: $APP" >&2; exit 2; }
 
@@ -18,6 +20,6 @@ if [[ -n $SVC_USER && $(id -u) -eq 0 ]]; then
   # Veri dosyaları servis kullanıcısına ait kalsın.
   exec runuser -u "$SVC_USER" -- env SAP_REFRESH_DATA="$SAP_REFRESH_DATA" \
     SAP_REFRESH_INVENTORY="$SAP_REFRESH_INVENTORY" SAP_REFRESH_STEPS="$SAP_REFRESH_STEPS" \
-    HOME="$STATE" "${cmd[@]}"
+    ${SAPNWRFC_HOME:+SAPNWRFC_HOME="$SAPNWRFC_HOME"} HOME="$STATE" "${cmd[@]}"
 fi
 exec "${cmd[@]}"

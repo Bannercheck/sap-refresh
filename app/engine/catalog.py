@@ -168,6 +168,12 @@ def _check_show(steps: list[StepDef]) -> None:
                 )
 
 
+def check_dependencies(steps: list[StepDef]) -> None:
+    """Adımlar arası denetimler (import/export eşleşmesi, show); birleşik katalog için de."""
+    _check_imports(steps)
+    _check_show(steps)
+
+
 def _parse_step(raw, source: Path) -> StepDef:
     if not isinstance(raw, dict):
         raise CatalogError(f"{source.name}: adım bir eşleme olmalı: {raw!r}")
@@ -222,6 +228,5 @@ def load_catalog(directory: Path) -> list[StepDef]:
                 raise CatalogError(f"Yinelenen adım id: {step.id}")
             seen.add(step.id)
             steps.append(step)
-    _check_imports(steps)
-    _check_show(steps)
+    check_dependencies(steps)
     return steps
