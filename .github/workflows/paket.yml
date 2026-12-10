@@ -20,9 +20,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Depo SHA-256 nesne biçiminde; actions/checkout commit özetiyle getiremiyor
+      # ("couldn't find remote ref"). Bu yüzden dal/PR başvurusu adıyla elle getirilir.
+      - name: Kodu getir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}" "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || echo "::warning::HEAD ($(git rev-parse HEAD)) GITHUB_SHA ile aynı değil"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,9 +56,17 @@ jobs:
       tarball: ${{ steps.build.outputs.tarball }}
       sha256: ${{ steps.build.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Depo SHA-256 nesne biçiminde; actions/checkout commit özetiyle getiremiyor
+      # ("couldn't find remote ref"). Bu yüzden dal/PR başvurusu adıyla elle getirilir.
+      - name: Kodu getir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}" "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || echo "::warning::HEAD ($(git rev-parse HEAD)) GITHUB_SHA ile aynı değil"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
