@@ -8,6 +8,7 @@ durumu. Katalogda artık olmayan adımların geçmiş kayıtları sayılara gire
 from dataclasses import dataclass
 from math import floor
 
+from app.catalog_local import enable_block
 from app.engine.catalog import PHASES, CatalogError, StepDef
 from app.engine.store import RUN_STATES, StepStats, Store
 from app.service import Paths, list_sids, load_catalog_merged
@@ -46,6 +47,7 @@ class StepCard:
     stats: StepStats | None
     segments: list[Segment]
     avg: str
+    block: str | None = None   # kapalı adım arayüzden açılamıyorsa nedeni
 
 
 @dataclass(frozen=True)
@@ -158,7 +160,9 @@ def collect(paths: Paths, store: Store, webdb: WebDb, sdk) -> dict:
                 segments=segments({"ok": st.ok, "failed": st.failed, "skipped": st.skipped})
                 if st else [],
                 # Elle adımda süre insanın bekleme süresidir: gösterilmez.
-                avg=duration(st.avg_seconds) if st and step.type != "manual" else ""))
+                avg=duration(st.avg_seconds) if st and step.type != "manual" else "",
+                block=None if step.enabled
+                else enable_block(step, sources.get(step.id, "release"))))
         stats = [c.stats for c in cards if c.stats]
         failed = sum(st.failed for st in stats)
         pending = sum(st.waiting + st.running for st in stats)

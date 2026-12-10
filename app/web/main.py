@@ -554,9 +554,14 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         except Exception as exc:  # SDK denetimi Dashboard'u düşürmesin
             sdk = rfcsdk.failure(exc)
         ctx = dashboard.collect(paths, app.state.store, app.state.webdb, sdk)
+        key = _flash_key(request)
+        faz = request.query_params.get("faz")
         ctx.update(title="Dashboard", type_names=cl.TYPE_NAMES,
                    default_sdk_home=str(rfcsdk.DEFAULT_HOME),
-                   notices=app.state.notice.pop(_flash_key(request)))
+                   open_phase=faz if faz in PHASES else None,
+                   catalog_locked=bool(open_runs_all(paths)),
+                   notices=app.state.notice.pop(key), warnings=app.state.caution.pop(key),
+                   errors=app.state.flash.pop(key))
         return _render(request, "dashboard.html", ctx)
 
     @app.get("/runs")
@@ -909,12 +914,12 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         return _render(request, "catalog_step.html", ctx, status_code=status_code)
 
     def catalog_done(request: Request, user: str, action: str, detail: str, notice: str,
-                     warnings: list[str] = ()) -> RedirectResponse:
+                     warnings: list[str] = (), to: str = "/catalog") -> RedirectResponse:
         app.state.webdb.audit(user, action, None, detail)
         app.state.notice.add(_flash_key(request), notice)
         for w in warnings:
             app.state.caution.add(_flash_key(request), w)
-        return RedirectResponse("/catalog", status_code=303)
+        return RedirectResponse(to, status_code=303)
 
     def existing_local(step_id: str) -> cl.LocalStep:
         try:
@@ -932,21 +937,35 @@ def create_app(paths: Paths, runner_factory: Callable[[System], Runner] = SSHRun
         return catalog_page(request)
 
     @app.post("/catalog/steps/{step_id}/{action}")
-    def catalog_toggle(request: Request, step_id: str, action: str,
-                       user: str = Depends(require_csrf)):
+    async def catalog_toggle(request: Request, step_id: str, action: str,
+                             user: str = Depends(require_csrf)):
         if action not in ("enable", "disable") or not ID_RE.fullmatch(step_id):
             raise HTTPException(404, f"Adım bulunamadı: {step_id}")
         on = action == "enable"
+        form = await request.form()
+        # Dönüş yalnızca iki sabit hedeften biri (açık yönlendirme yok): Katalog ya da Dashboard;
+        # Dashboard'da faz bilinen bir fazsa o faz açık gelir ve karta gidilir.
+        back = None
+        if form.get("donus") == "dashboard":
+            faz = form.get("faz")
+            back = f"/?faz={faz}#step-{faz}-{step_id}" if faz in PHASES else "/"
         try:
             warnings = edit_local_catalog(paths, lambda b, d: cl.set_enabled(b, d, step_id, on))
         except LookupError:
             raise HTTPException(404, f"Adım bulunamadı: {step_id}") from None
         except CatalogLocked as exc:
+            if back:
+                app.state.flash.add(_flash_key(request), str(exc))
+                return RedirectResponse(back, status_code=303)
             return catalog_page(request, problems=[str(exc)], status_code=409)
         except (cl.CatalogEditError, CatalogError) as exc:
+            if back:
+                app.state.flash.add(_flash_key(request), str(exc))
+                return RedirectResponse(back, status_code=303)
             return catalog_page(request, problems=[str(exc)], status_code=422)
         return catalog_done(request, user, f"catalog_{action}", step_id,
-                            f"{'Açıldı' if on else 'Kapatıldı'}: {step_id}", warnings)
+                            f"{'Açıldı' if on else 'Kapatıldı'}: {step_id}", warnings,
+                            to=back or "/catalog")
 
     @app.post("/catalog/local")
     async def catalog_add(request: Request, user: str = Depends(require_csrf)):

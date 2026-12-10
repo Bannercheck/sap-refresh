@@ -101,7 +101,7 @@
     {% endif %}
     {% for g in phases %}
     {% if g.cards %}
-    <details class="panel step-phase"{% if g.acik_gelsin %} open{% endif %}>
+    <details class="panel step-phase" id="faz-{{ g.phase }}"{% if g.acik_gelsin or g.phase == open_phase %} open{% endif %}>
       <summary class="phase-summary">
         <span class="phase-summary-title"><span class="phase-summary-name">{{ phase_names[g.phase] }}</span> <span class="count">{{ g.total }} adım</span></span>
         <span class="phase-summary-meta"><span class="num">{{ g.on }}</span> açık, <span class="num">{{ g.off }}</span> kapalı</span>
@@ -111,7 +111,7 @@
       <ul class="step-cards">
         {% for card in g.cards %}
         {% set s = card.stats %}
-        <li class="step-card{% if not card.step.enabled %} step-card-off{% endif %}">
+        <li class="step-card{% if not card.step.enabled %} step-card-off{% endif %}" id="step-{{ g.phase }}-{{ card.step.id }}">
           <h4 class="step-card-title">{{ card.step.title }}</h4>
           <p class="step-card-meta">
             <span>{{ type_names.get(card.step.type, card.step.type) }}</span>
@@ -135,6 +135,20 @@
           {% else %}
           <p class="empty-state">Henüz çalışmadı</p>
           {% endif %}
+          <div class="step-card-action">
+            {% if catalog_locked %}
+            <p class="table-note">Tamamlanmamış çalıştırma var; katalog kilitli. <a href="/catalog">Katalog<span class="visually-hidden"> ekranına git</span></a></p>
+            {% elif card.block %}
+            <p class="table-note">{{ card.block }} <a href="/catalog">Katalog<span class="visually-hidden"> ekranına git</span></a></p>
+            {% else %}
+            <form class="action-form" method="post" action="/catalog/steps/{{ card.step.id }}/{{ 'disable' if card.step.enabled else 'enable' }}">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="donus" value="dashboard">
+              <input type="hidden" name="faz" value="{{ g.phase }}">
+              <button class="btn btn-small step-card-toggle" type="submit">{{ icon("i-skip" if card.step.enabled else "i-play") }}<span>{{ "Kapat" if card.step.enabled else "Aç" }}</span><span class="visually-hidden">: {{ card.step.title }} ({{ phase_names[g.phase] }})</span></button>
+            </form>
+            {% endif %}
+          </div>
         </li>
         {% endfor %}
       </ul>
