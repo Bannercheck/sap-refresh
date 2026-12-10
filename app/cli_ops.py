@@ -1,4 +1,4 @@
-"""İşletim komutları (kurulum ve güncelleme betikleri için): version, busy, backup.
+"""İşletim komutları (kurulum ve güncelleme betikleri için): version, busy, backup, rfcsdk.
 
 Ayrıca yol önceliği (bayrak > ortam değişkeni > varsayılan) ve `serve` TLS kuralları.
 """
@@ -9,6 +9,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from app import rfcsdk
 from app.service import Paths
 from app.version import get_version
 
@@ -35,6 +36,7 @@ def add_commands(sub) -> None:
     sub.add_parser("busy", help="süren adım var mı (çıkış 0: boşta, 1: meşgul)")
     sub.add_parser("backup", help="state.db ve web.db'nin tutarlı kopyası").add_argument(
         "target", help="hedef dizin (yoksa oluşturulur, boş olmalı)")
+    sub.add_parser("rfcsdk", help="SAP NW RFC SDK durumu (çıkış 0: kurulu, 1: eksik ya da bozuk)")
 
 
 def add_tls_options(parser: argparse.ArgumentParser) -> None:
@@ -96,6 +98,18 @@ def _backup(paths: Paths, target: Path) -> int:
     return 0
 
 
+def _rfcsdk() -> int:
+    st = rfcsdk.detect()
+    print(f"RFC SDK: {st.name}" + (f" (sürüm {st.surum})" if st.surum else ""))
+    print(f"yol: {st.yol}")
+    if st.neden:
+        print(f"neden: {st.neden}")
+    if st.durum != "kurulu":
+        print(f"SDK'yı {rfcsdk.DEFAULT_HOME} altına açın (lib/libsapnwrfc.so) ya da yolu "
+              "SAPNWRFC_HOME ile verin (kurulumda: install.sh --rfcsdk <yol>)")
+    return 0 if st.durum == "kurulu" else 1
+
+
 def run(args, paths: Paths) -> int | None:
     """Bu modülün komutuysa çıkış kodu, değilse None."""
     if args.command == "version":
@@ -105,4 +119,6 @@ def run(args, paths: Paths) -> int | None:
         return _busy(paths)
     if args.command == "backup":
         return _backup(paths, Path(args.target))
+    if args.command == "rfcsdk":
+        return _rfcsdk()
     return None

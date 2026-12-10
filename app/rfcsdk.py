@@ -1,0 +1,126 @@
+"""SAP NW RFC SDK kontrolü: kurulu mu, yüklenebiliyor mu, sürümü ne?
+
+Arama sırası: `SAPNWRFC_HOME` ortam değişkeni, sonra DEFAULT_HOME. Kütüphane web sürecine hiç
+yüklenmez: yükleme ayrı, kısa ömürlü bir alt süreçte (`sys.executable -c`, LD_LIBRARY_PATH=
+<yol>/lib, zaman aşımı TIMEOUT sn) denenir. Sonuç web arayüzünde CACHE_SECONDS boyunca bellekte
+tutulur (CachedDetector), böylece her sayfa açılışında süreç başlamaz.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+DEFAULT_HOME = Path("/usr/local/sap/nwrfcsdk")
+LIB = Path("lib") / "libsapnwrfc.so"
+TIMEOUT = 5
+CACHE_SECONDS = 60
+REASON_MAX = 300
+STATUS_NAMES = {"kurulu": "Kurulu", "eksik": "Eksik", "bozuk": "Bozuk"}
+
+# Alt süreçte çalışır: kütüphaneyi yükler, sürümü RfcGetVersion(&major, &minor, &patch) ile okur.
+_PROBE = r"""
+import ctypes, json, sys
+try:
+    lib = ctypes.CDLL(sys.argv[1])
+except OSError as exc:
+    print(json.dumps({"ok": False, "error": str(exc)}))
+    sys.exit(0)
+version = ""
+try:
+    fn = lib.RfcGetVersion
+    fn.restype = ctypes.c_void_p
+    major, minor, patch = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    fn(ctypes.byref(major), ctypes.byref(minor), ctypes.byref(patch))
+    version = f"{major.value}.{minor.value}.{patch.value}"
+except Exception:
+    version = ""
+print(json.dumps({"ok": True, "version": version}))
+"""
+
+
+@dataclass(frozen=True)
+class SdkStatus:
+    durum: str   # kurulu | eksik | bozuk
+    yol: str
+    surum: str
+    neden: str
+
+    @property
+    def name(self) -> str:
+        return STATUS_NAMES.get(self.durum, self.durum)
+
+
+Probe = Callable[[Path, float], tuple[bool, str, str]]
+
+
+def _short(text: str) -> str:
+    return " ".join(str(text).split())[:REASON_MAX]
+
+
+def subprocess_probe(lib: Path, timeout: float) -> tuple[bool, str, str]:
+    """(yüklendi mi, sürüm, neden). Kütüphane yalnızca alt süreçte yüklenir."""
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL")}
+    env["LD_LIBRARY_PATH"] = str(lib.parent)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", _PROBE, str(lib)], env=env,
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "", f"yükleme denemesi {timeout:g} sn içinde bitmedi"
+    except OSError as exc:
+        return False, "", f"denetim süreci başlatılamadı: {exc}"
+    try:
+        data = json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return False, "", f"denetim süreci beklenmedik biçimde bitti (çıkış {done.returncode})"
+    if data.get("ok"):
+        return True, str(data.get("version") or ""), ""
+    return False, "", str(data.get("error") or "kütüphane yüklenemedi")
+
+
+def _candidates(environ) -> list[Path]:
+    out = []
+    env = (environ.get("SAPNWRFC_HOME") or "").strip()
+    if env:
+        out.append(Path(env))
+    if Path(DEFAULT_HOME) not in out:
+        out.append(Path(DEFAULT_HOME))
+    return out
+
+
+def detect(environ=None, probe: Probe | None = None) -> SdkStatus:
+    environ = os.environ if environ is None else environ
+    probe = probe or subprocess_probe
+    homes = _candidates(environ)
+    home = next((h for h in homes if (h / LIB).is_file()), None)
+    if home is None:
+        return SdkStatus("eksik", str(homes[0]), "",
+                         f"{LIB} bulunamadı: " + ", ".join(str(h) for h in homes))
+    ok, version, reason = probe(home / LIB, TIMEOUT)
+    if ok:
+        return SdkStatus("kurulu", str(home), _short(version), "")
+    return SdkStatus("bozuk", str(home), "", _short(reason) or "kütüphane yüklenemedi")
+
+
+class CachedDetector:
+    """detect() sonucunu ttl saniye bellekte tutar (iş parçacığı güvenli)."""
+
+    def __init__(self, ttl: float = CACHE_SECONDS, detect: Callable[[], SdkStatus] | None = None,
+                 clock: Callable[[], float] = time.monotonic):
+        self.ttl, self._detect, self._clock = ttl, detect, clock
+        self._value: SdkStatus | None = None
+        self._at = 0.0
+        self._lock = threading.Lock()
+
+    def get(self) -> SdkStatus:
+        with self._lock:
+            now = self._clock()
+            if self._value is None or now - self._at >= self.ttl:
+                self._value = (self._detect or detect)()
+                self._at = now
+            return self._value
