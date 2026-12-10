@@ -40,14 +40,18 @@ def _dummy_hash() -> str:
 
 
 def authenticate(db: WebDb, name: str, password: str, now: datetime) -> bool:
-    """Doğru parola ve kilitsiz hesap → True ve hata sayacı sıfırlanır.
-    Kullanıcı yoksa da özet hesaplanır (zamanlama farkı vermemek için)."""
+    """Doğru parola, açık (aktif) ve kilitsiz hesap → True ve hata sayacı sıfırlanır.
+    Kullanıcı yoksa da özet hesaplanır (zamanlama farkı vermemek için). Kapalı hesapta da
+    özet hesaplanır, hata sayılmaz; çağıran her ret için aynı genel mesajı gösterir."""
     stored = db.get_password_hash(name)
     if stored is None:
         verify_password(password, _dummy_hash())
         return False
     ok = verify_password(password, stored)
     if db.is_locked(name, now):
+        return False
+    user = db.get_user(name)
+    if user is None or not user.active:
         return False
     if ok:
         db.clear_failures(name)

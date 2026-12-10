@@ -76,7 +76,8 @@ echo "../../../.." > "$LIB/site-packages/sap_refresh.pth"
 mkdir -p "$STAGE/inventory"
 cp "$ROOT/inventory/ORNEK.yaml" "$STAGE/inventory/"
 cp "$ROOT/packaging/install.sh" "$ROOT/packaging/uninstall.sh" "$ROOT/packaging/sap-refresh-update" \
-   "$ROOT/packaging/sap-refresh" "$ROOT/packaging/sap-refresh.service" "$STAGE/"
+   "$ROOT/packaging/sap-refresh" "$ROOT/packaging/sap-refresh.service" \
+   "$ROOT/packaging/sap-refresh-updater.path" "$ROOT/packaging/sap-refresh-updater.service" "$STAGE/"
 chmod 755 "$STAGE/install.sh" "$STAGE/uninstall.sh" "$STAGE/sap-refresh-update" "$STAGE/sap-refresh"
 cp "$ROOT/KURULUM.md" "$STAGE/"
 echo "$VERSION" > "$STAGE/VERSION"

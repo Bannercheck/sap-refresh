@@ -1,6 +1,7 @@
 {% extends "base.html" %}
-{% from "_macros.html" import when, icon, status_badge %}
+{% from "_macros.html" import when, icon, status_badge, notices as show_notices %}
 {% set c = counts %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Dashboard</h1>

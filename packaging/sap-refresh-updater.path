@@ -1,0 +1,14 @@
+# install.sh @...@ yer tutucularını doldurarak kurar (--no-systemd'de kurulmaz).
+# Web arayüzü (yetkisiz servis) güncelleme isteğini bu dosyaya bırakır; birim root yetkili
+# sap-refresh-updater.service'i başlatır. Servis isteği her durumda siler (yeniden tetiklenmez).
+[Unit]
+Description=SAP refresh: arayüzden güncelleme isteğini izle
+# Kurulu sürüm bu birimleri bilmiyorsa (eski sürümün güncelleyicisi geri döndüyse) çalışmaz.
+ConditionPathExists=@PREFIX@/current/sap-refresh-updater.service
+
+[Path]
+PathExists=@STATE_DIR@/data/updates/request.json
+Unit=sap-refresh-updater.service
+
+[Install]
+WantedBy=multi-user.target

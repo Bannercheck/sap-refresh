@@ -65,6 +65,10 @@ Kurulum sonunda kullanıcı yoksa sorulur. Sonradan:
 sudo sap-refresh user add ayse      # parola iki kez sorulur, en az 12 karakter
 ```
 
+Diğer kullanıcılar arayüzden eklenebilir (Yönetim > Kullanıcılar). Arayüze girilemiyorsa
+komut satırı kurtarma yoludur: `sudo sap-refresh user passwd <ad>`, `user unlock <ad>`,
+`user enable <ad>`, `user disable <ad>`, `user list`.
+
 ## Sertifika
 
 İlk kurulumda kendinden imzalı sertifika üretilir (CN ve SAN: makine adı, SAN: 127.0.0.1;
@@ -123,6 +127,44 @@ dizinleri aynı ya da iç içe olamaz.
 dikkate alınmaz. Aynı makinede bir ters vekil (reverse proxy) kullanılırsa vekilin istekleri
 loopback'ten geldiği için `/healthz` sürümü dış isteklere de görünür.
 
+### Arayüzden güncelleme (varsayılan kapalı)
+
+Kurulumda **kapalı** gelir; Güncelleme sayfası komut satırı komutunu gösterir. Açmak (yalnızca
+systemd'li kurulumda) ve kapatmak için:
+
+```sh
+sudo /opt/sap-refresh/current/install.sh --web-update      # aç
+sudo /opt/sap-refresh/current/install.sh --no-web-update   # kapat
+```
+
+Tercih `sap-refresh.conf`'ta (`SAP_REFRESH_WEB_UPDATE`) kalıcıdır; `sap-refresh-update` ve
+`--rollback` korur (kapalı kurulum güncellemeyle kendiliğinden açılmaz; tercihi olmayan eski bir
+sürümden yükseltme kapalı başlar). Açıkken iki root birimi kurulur: `sap-refresh-updater.path`
+(`/var/lib/sap-refresh/data/updates/request.json` dosyasını izler) ve `sap-refresh-updater.service`
+(oneshot: `sap-refresh-update --apply-request`). Kapatınca birimler durdurulup kaldırılır ve
+bekleyen istek/paket silinir. Root tarafı da conf'ta kapalıysa isteği reddedip siler.
+
+Yönetim > Güncelleme'de paket, sha256 özeti ve parola girilir. Root tarafı istek ve pakete
+güvenmez: istek dizinindeki her dosya işlemi servis kullanıcısının yetkisiyle yapılır; istek tek
+satır, sabit alanlar (ek alan reddedilir); paket normal dosya olmalı (sembolik bağ reddedilir),
+root'a ait geçici dizine kopyalanır, boyut (300 MB) ve sha256 kopya üzerinde yeniden denetlenir,
+sonra yukarıdaki güncelleme akışı (yedek, sağlık denetimi, otomatik geri dönüş) çalışır. Önce
+yüklenen paket, en son istek silinir; sonuç sayfada ve işlem kaydında görünür.
+
+**Risk:** rol yoktur; arayüze giriş yapabilen her kullanıcı güncelleme yükleyebilir ve güncelleme
+root olarak kurulur. **Parola denetimi yalnızca web tarafındadır; web süreci (`saprefresh`
+kullanıcısı) ele geçirilirse saldırgan parola bilmeden güncelleme isteği bırakıp root olabilir.
+Paket imzası doğrulanmaz.** Gerekmiyorsa kapalı tutun; açarsanız özeti ayrı bir kanaldan doğrulayın
+ve kullanıcı listesini dar tutun.
+
+**Kurtarma:** istek kaldırılamazsa (ör. `request.json` silinemeyen bir şeye dönüşmüşse) güncelleyici
+`sap-refresh-updater.path`'i durdurur ve günlüğe komutu yazar:
+`sudo rm -rf -- /var/lib/sap-refresh/data/updates/request.json && sudo systemctl start sap-refresh-updater.path`
+(günlük: `journalctl -u sap-refresh-updater.service`).
+
+Eski sürüme `--rollback` ile dönülürse ve o sürüm bu birimleri bilmiyorsa birimler durdurulup
+kaldırılır. Birimler `ConditionPathExists` ile yalnızca onları bilen sürüm kuruluyken çalışır.
+
 ## Geri dönüş
 
 ```sh
@@ -133,6 +175,12 @@ sudo sap-refresh-update --rollback --restore-db # veritabanını da o sürümden
 Yeni sürüm veritabanı şemasını yükselttiyse eski sürüm "veritabanı daha yeni bir sürümle
 oluşturulmuş" hatasıyla açılmaz; o durumda `--restore-db` kullanın (yedekten sonraki kayıtlar
 kaybolur).
+
+Kullanıcı durumu sütunları (Kapalı, parola değiştirmeli, son giriş) şema sürümünü artırmaz:
+Yönetim ekranından önceki bir sürüme `--rollback` ile (`--restore-db` olmadan) dönülebilir. O
+sürümde **Kapalı kullanıcılar yeniden girebilir ve ilk girişte zorunlu parola değişimi
+uygulanmaz**; dönüşten sonra bu kullanıcıları denetleyin (gerekirse `sap-refresh user passwd`).
+Yeni sürüme yeniden geçince durumları geri gelir.
 
 ## Kaldırma
 

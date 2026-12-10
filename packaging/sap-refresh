@@ -7,6 +7,10 @@ APP='@PREFIX@/current'
 STATE='@STATE_DIR@'
 SVC_USER='@SVC_USER@'
 RFCSDK='@RFCSDK@'   # install.sh'nin bulduğu SAP NW RFC SDK (boş: bulunamadı)
+# Arayüzden güncelleme: web sayfası conf'taki SAP_REFRESH_WEB_UPDATE işaretini ve kod dizinindeki
+# previous bağını okur (yalnızca okuma).
+export SAP_REFRESH_CONF='@CONF_DIR@/sap-refresh.conf'
+export SAP_REFRESH_INSTALL_PREFIX='@PREFIX@'
 
 export SAP_REFRESH_DATA="$STATE/data"
 export SAP_REFRESH_INVENTORY="$STATE/inventory"
@@ -20,6 +24,7 @@ if [[ -n $SVC_USER && $(id -u) -eq 0 ]]; then
   # Veri dosyaları servis kullanıcısına ait kalsın.
   exec runuser -u "$SVC_USER" -- env SAP_REFRESH_DATA="$SAP_REFRESH_DATA" \
     SAP_REFRESH_INVENTORY="$SAP_REFRESH_INVENTORY" SAP_REFRESH_STEPS="$SAP_REFRESH_STEPS" \
+    SAP_REFRESH_CONF="$SAP_REFRESH_CONF" SAP_REFRESH_INSTALL_PREFIX="$SAP_REFRESH_INSTALL_PREFIX" \
     ${SAPNWRFC_HOME:+SAPNWRFC_HOME="$SAPNWRFC_HOME"} HOME="$STATE" "${cmd[@]}"
 fi
 exec "${cmd[@]}"

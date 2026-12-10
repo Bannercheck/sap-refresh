@@ -86,10 +86,14 @@ if ((PURGE)) && [[ -e $R_STATE && ! -f $R_STATE/.sap-refresh-state ]]; then
   die "$R_STATE içinde .sap-refresh-state yok; veri dizini olduğu doğrulanamadı, hiçbir şey silinmedi"
 fi
 
+if ((SYSTEMD)) && [[ -f $ROOT$UNIT_DIR/sap-refresh-updater.path ]]; then
+  systemctl disable --now sap-refresh-updater.path || true
+fi
 if ((SYSTEMD)) && [[ -f $ROOT$UNIT_DIR/sap-refresh.service ]]; then
   systemctl disable --now sap-refresh.service || true
 fi
-rm -f "$ROOT$UNIT_DIR/sap-refresh.service"
+rm -f "$ROOT$UNIT_DIR/sap-refresh.service" "$ROOT$UNIT_DIR/sap-refresh-updater.path" \
+  "$ROOT$UNIT_DIR/sap-refresh-updater.service"
 if ((SYSTEMD)); then systemctl daemon-reload || true; fi
 rm -f "$ROOT$BIN_DIR/sap-refresh" "$ROOT$BIN_DIR/sap-refresh-update"
 rm -rf "${R_PREFIX:?}"

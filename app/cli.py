@@ -2,13 +2,12 @@
 
 import argparse
 import getpass
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from app import catalog_local, cli_ops
+from app import catalog_local, cli_ops, users
 from app.dbschema import SchemaError
 from app.engine.catalog import CatalogError, StepDef, check_dependencies, load_catalog
 from app.engine.engine import Engine, EngineError
@@ -23,8 +22,8 @@ from app.systems import FIELD_LABELS, FORM_FIELDS, SystemFormError, add_system
 from app.web.auth import hash_password
 from app.web.webdb import WebDb
 
-USER_RE = re.compile(r"^[a-z0-9_.-]{2,32}$")
-MIN_PASSWORD = 12
+USER_RE = users.USER_RE
+MIN_PASSWORD = users.MIN_PASSWORD
 LOCALHOST = "127.0.0.1"
 
 
@@ -67,9 +66,13 @@ def _parser() -> argparse.ArgumentParser:
 
     u = sub.add_parser("user", help="web arayüzü kullanıcıları").add_subparsers(
         dest="user_command", required=True)
-    u.add_parser("add", help="kullanıcı ekle (parola sorulur)").add_argument("name")
+    u.add_parser("add", help="kullanıcı ekle (parola sorulur; kurtarma yolu: ilk girişte "
+                 "parola değiştirme zorunlu değil)").add_argument("name")
     u.add_parser("passwd", help="parola değiştir (parola sorulur)").add_argument("name")
-    u.add_parser("list", help="kullanıcıları listele")
+    u.add_parser("list", help="kullanıcıları listele (durum: kapalı, kilitli)")
+    u.add_parser("unlock", help="hatalı girişten kilitlenen hesabı aç").add_argument("name")
+    u.add_parser("enable", help="kapalı kullanıcıyı aç").add_argument("name")
+    u.add_parser("disable", help="kullanıcıyı kapat (oturumları kapanır)").add_argument("name")
 
     sy = sub.add_parser("system", help="sistem envanteri").add_subparsers(
         dest="system_command", required=True)
@@ -90,14 +93,16 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _ask_password() -> str:
-    """Parolayı iki kez sorar; eşleşmezse ya da kısaysa CliError. Parola yazdırılmaz."""
+def _ask_password(name: str) -> str:
+    """Parolayı iki kez sorar; eşleşmezse ya da kurala uymazsa (users.password_problem)
+    CliError. Parola yazdırılmaz."""
     first = getpass.getpass("Parola: ")
     second = getpass.getpass("Parola (tekrar): ")
     if first != second:
         raise CliError("Parolalar eşleşmiyor")
-    if len(first) < MIN_PASSWORD:
-        raise CliError(f"Parola en az {MIN_PASSWORD} karakter olmalı")
+    problem = users.password_problem(name, first)
+    if problem:
+        raise CliError(problem)
     return first
 
 
@@ -107,19 +112,32 @@ def _user(args, data: Path) -> int:
     if args.user_command == "list":
         now = datetime.now(timezone.utc)
         for user in db.list_users():
-            locked = f"  kilitli: {user.locked_until}" if db.is_locked(user.name, now) else ""
-            print(f"{user.name}{locked}")
+            state = users.status(user, now)
+            extra = {"disabled": "  kapalı", "locked": f"  kilitli: {user.locked_until}"}
+            must = "  parola değiştirmeli" if user.must_change else ""
+            print(f"{user.name}{extra.get(state, '')}{must}")
         return 0
 
     name = args.name
     if not USER_RE.fullmatch(name):
         raise CliError(f"Geçersiz kullanıcı adı: {name!r} (izin verilen: a-z 0-9 _ . -, 2-32)")
     exists = db.get_password_hash(name) is not None
+    if args.user_command in ("unlock", "enable", "disable"):
+        try:
+            if args.user_command == "unlock":
+                users.unlock(db, name)
+            else:
+                users.set_active(db, None, name, args.user_command == "enable")
+        except users.UserError as exc:
+            raise CliError(str(exc)) from None
+        print({"unlock": "Kilit açıldı", "enable": "Kullanıcı açıldı",
+               "disable": "Kullanıcı kapatıldı"}[args.user_command] + f": {name}")
+        return 0
     if args.user_command == "add":
         if exists:
             raise CliError(f"Kullanıcı zaten var: {name}")
         try:
-            db.add_user(name, hash_password(_ask_password()))
+            db.add_user(name, hash_password(_ask_password(name)))
         except ValueError:
             raise CliError(f"Kullanıcı zaten var: {name}") from None
         print(f"Kullanıcı eklendi: {name}")
@@ -127,7 +145,7 @@ def _user(args, data: Path) -> int:
         if not exists:
             raise CliError(f"Kullanıcı yok: {name}")
         try:
-            db.set_password(name, hash_password(_ask_password()))
+            db.set_password(name, hash_password(_ask_password(name)))
         except KeyError:
             raise CliError(f"Kullanıcı yok: {name}") from None
         print(f"Parola değiştirildi: {name}")

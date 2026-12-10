@@ -3,7 +3,13 @@
 # kullanıcı ekle -> TLS ile sun -> meşgulken güncelleme reddi -> güncelle -> bozuk paketle
 # güncelle (otomatik geri dönüş) -> güncelleme sırasında SIGINT (geri dönüş) -> --rollback ->
 # aynı sürümle güncelleme reddi -> yapılandırma/yol denetimleri -> RFC SDK (--rfcsdk var/yok,
-# güncelleme ve geri dönüşte korunması) -> kaldırma. Parola rastgele
+# güncelleme ve geri dönüşte korunması) -> arayüzden güncelleme isteği (--apply-request: ek
+# alanlı/bozuk/sembolik bağ istek, sembolik bağ ve sonradan değiştirilmiş paket reddi, geçerli
+# istek, bozuk paketle geri dönüş; her durumda istek ve paket silinir, sonuç yazılır) ->
+# kaldırma -> eski sürümden (393bf10, birimsiz) sahte systemctl ile yükseltme: arayüzden güncelleme
+# varsayılan kapalı; --web-update birimleri kurar; tercih güncellemede ve geri dönüşte korunur;
+# birimleri bilmeyen sürüme --rollback'te kaldırılır; --no-web-update kaldırır; kapalıyken
+# --apply-request reddeder. Parola rastgele
 # üretilir ve hiçbir yere yazdırılmaz.
 #
 #   scripts/package_e2e.sh            # geçici dizin: $TMPDIR altında, sonda silinir
@@ -320,6 +326,118 @@ echo "grup/diğer yazılabilir sap-refresh.conf reddedildi"
 step "--status"
 "$UPD" --root "$R" --no-systemd --status
 
+step "arayüzden güncelleme: --no-systemd kurulumda birim yok, işaret 0, istek dizini 700"
+UPDDIR=$R/var/lib/sap-refresh/data/updates
+# shellcheck disable=SC2016  # $ bilerek düz metin
+grep -qx ': "${SAP_REFRESH_WEB_UPDATE:=0}"' "$CONFF" || fail "--no-systemd conf'ta WEB_UPDATE=0 yok"
+[[ ! -e $R/etc/systemd/system/sap-refresh-updater.path ]] || fail "--no-systemd kurulumda updater birimi yazıldı"
+[[ -d $UPDDIR && $(stat -c %a "$UPDDIR") == 700 ]] || fail "istek dizini yok ya da 700 değil"
+echo "birim yok; WEB_UPDATE=0; $UPDDIR 700"
+
+# request <paket> [istek satırına eklenecek ham metin]: paketi <sha>.tar.gz adıyla koyar ve
+# web arayüzünün yazdığı biçimde istek bırakır.
+request() {
+  local sha
+  sha=$(sha256sum "$1" | awk '{print $1}')
+  cp "$1" "$UPDDIR/$sha.tar.gz"
+  printf '{"format":1,"id":"%s","package":"%s.tar.gz","sha256":"%s","user":"e2e","time":"2026-12-10T10:00:00Z"%s}\n' \
+    "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$sha" "$sha" "${2:-}" > "$UPDDIR/request.json"
+  echo "$sha"
+}
+# Bu kök --no-systemd kurulu (arayüzden güncelleme kapalı); root tarafı akışını sınamak için
+# açık kurulum ortam değişkeniyle taklit edilir (birimlerle açma aşağıda, sahte systemctl ile).
+apply_req() {  # apply_req <ad> -> çıkış kodu $ARC, çıktı $WORK/<ad>.out
+  ARC=0
+  SAP_REFRESH_WEB_UPDATE=${WEB_ON-1} "$UPD" --root "$R" --no-systemd --apply-request >"$WORK/$1.out" 2>&1 || ARC=$?
+  sed 's/^/  /' "$WORK/$1.out" | tail -n 6
+}
+result_field() { "$PYI" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$UPDDIR/result.json" "$1"; }
+expect_result() {  # expect_result <durum> <ileti parçası>
+  [[ -f $UPDDIR/result.json ]] || fail "sonuç dosyası yok"
+  [[ $(result_field status) == "$1" ]] || fail "sonuç $(result_field status), beklenen $1"
+  grep -q -- "$2" "$UPDDIR/result.json" || fail "sonuçta '$2' yok"
+  [[ ! -e $UPDDIR/request.json && ! -L $UPDDIR/request.json ]] || fail "istek dosyası silinmedi"
+  [[ -z $(find "$UPDDIR" -maxdepth 1 -name '*.tar.gz') ]] || fail "yüklenen paket silinmedi"
+  "$PYI" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d["log"]) <= 40' "$UPDDIR/result.json" \
+    || fail "sonuç günlüğü 40 satırı aşıyor"
+  rm -f "$UPDDIR/result.json"
+}
+VR="$V2.istek"
+PKGR=$(repack "$PKG2" "$V2" "$VR" "$WORK/istek")
+
+step "istek: kurulumda kapalıyken (conf WEB_UPDATE=0) red, istek ve paket silinir"
+request "$PKGR" >/dev/null
+WEB_ON=0 apply_req kapali
+((ARC != 0)) || fail "kapalı kurulumda istek kabul edildi"
+expect_result reddedildi "bu kurulumda kapalı"
+
+step "istek: request.json dizin → red, kaldırılır (sonsuz tetiklenme yok)"
+mkdir -p "$UPDDIR/request.json/alt"
+apply_req dizinistek
+((ARC != 0)) || fail "dizin olan istek kabul edildi"
+expect_result reddedildi "normal dosya değil"
+
+step "istek: ek alanlı istek reddi (paket ve istek silinir)"
+request "$PKGR" ',"ek":"x"' >/dev/null
+apply_req ek
+((ARC != 0)) || fail "ek alanlı istek kabul edildi"
+expect_result reddedildi "beklenen biçimde değil"
+wait_version "$V1" || fail "red sonrası $V1 ayakta değil"
+
+step "istek: bozuk (JSON olmayan) istek reddi"
+sha=$(request "$PKGR")
+printf 'SHA=%s; rm -rf /\n' "$sha" > "$UPDDIR/request.json"
+apply_req bozukistek
+((ARC != 0)) || fail "bozuk istek kabul edildi"
+expect_result reddedildi "beklenen biçimde değil"
+
+step "istek: istek dosyası sembolik bağ → red"
+request "$PKGR" >/dev/null
+mv "$UPDDIR/request.json" "$WORK/gercek-istek.json"
+ln -s "$WORK/gercek-istek.json" "$UPDDIR/request.json"
+apply_req baglistek
+((ARC != 0)) || fail "sembolik bağ istek kabul edildi"
+[[ -f $WORK/gercek-istek.json ]] || fail "bağın hedefi silindi"
+expect_result reddedildi "normal dosya değil"
+
+step "istek: paket sembolik bağ → red (hedef silinmez)"
+sha=$(request "$PKGR")
+mv "$UPDDIR/$sha.tar.gz" "$WORK/hedef.tar.gz"
+ln -s "$WORK/hedef.tar.gz" "$UPDDIR/$sha.tar.gz"
+apply_req bagpaket
+((ARC != 0)) || fail "sembolik bağ paket kabul edildi"
+[[ -f $WORK/hedef.tar.gz ]] || fail "sembolik bağın hedefi silindi"
+expect_result reddedildi "sembolik bağ reddedilir"
+
+step "istek: yüklemeden sonra değiştirilmiş paket → red (özet kopya üzerinde)"
+sha=$(request "$PKGR")
+printf 'x' >> "$UPDDIR/$sha.tar.gz"
+apply_req degisik
+((ARC != 0)) || fail "değiştirilmiş paket kabul edildi"
+expect_result reddedildi "kopya üzerinde"
+[[ ! -e $R/opt/sap-refresh/releases/$VR ]] || fail "reddedilen sürüm kuruldu"
+wait_version "$V1" || fail "red sonrası $V1 ayakta değil"
+
+step "istek: geçerli istekle güncelleme $V1 -> $VR"
+request "$PKGR" >/dev/null
+apply_req iyi
+((ARC == 0)) || fail "geçerli istek başarısız (çıkış $ARC)"
+wait_version "$VR" || fail "istekle güncelleme sonrası $VR değil"
+[[ $(result_field version) == "$VR" && $(result_field old_version) == "$V1" ]] || fail "sonuçta sürümler yanlış"
+expect_result basarili "güncelleme tamam"
+echo "healthz: $(healthz)"
+
+step "istek: bozuk paketle geri dönüş ($VR -> $VB) ve sonuç dosyası"
+request "$PKGB" >/dev/null
+apply_req bozukpaket
+((ARC != 0)) || fail "bozuk paket kabul edildi"
+wait_version "$VR" || fail "geri dönüş sonrası $VR ayakta değil"
+[[ $(result_field version) == "$VR" ]] || fail "geri dönüş sonucunda sürüm $VR değil"
+expect_result geri_donuldu "dönülüyor"
+[[ ! -e $R/opt/sap-refresh/releases/$VB ]] || fail "bozuk sürüm dizini kaldı"
+env -i "$SR" user list | grep -qx e2e || fail "kullanıcı istekli güncellemede kayboldu"
+echo "geri dönüldü; istek ve paket silindi; sonuç yazıldı"
+
 step "kaldırma"
 stop_server
 rc=0; SAP_REFRESH_PREFIX=/opt/baska "$R/opt/sap-refresh/current/uninstall.sh" --root "$WORK/yabanci" \
@@ -331,6 +449,171 @@ cp "$R/opt/sap-refresh/current/uninstall.sh" "$WORK/uninstall.sh"
 "$WORK/uninstall.sh" --root "$R" --no-systemd --no-user --purge
 [[ ! -e $R/var/lib/sap-refresh ]] || fail "--purge veri dizinini silmedi"
 echo "işaretsiz dizin silinmedi; kod, sonra veri kaldırıldı"
+
+step "eski kurulumdan (birimsiz, systemd'li) yükseltme: sahte systemctl ile"
+# Eski sürüm paketi: dist/ içinde varsa o, yoksa git'ten 393bf10 derlenir.
+OLD_REV=393bf10
+OLDPKG=$(ls "$REPO"/dist/sap-refresh-*+"$OLD_REV"-linux-x86_64.tar.gz 2>/dev/null | head -n1 || true)
+if [[ -z $OLDPKG ]]; then
+  mkdir -p "$WORK/eski-kaynak"
+  git -C "$REPO" archive "$OLD_REV" | tar -x -C "$WORK/eski-kaynak"
+  DIST_DIR=$WORK/eski-dist "$WORK/eski-kaynak/scripts/build_package.sh" 2>&1 | grep -E '^(Sürüm|Paket)'
+  OLDPKG=$(ls "$WORK"/eski-dist/*.tar.gz)
+fi
+VO=$(basename "$OLDPKG" -linux-x86_64.tar.gz); VO=${VO#sap-refresh-}
+echo "eski paket: $OLDPKG ($VO)"
+R2=$WORK/root2
+SR2=$R2/usr/local/bin/sap-refresh
+UPD2=$R2/usr/local/bin/sap-refresh-update
+UNITS2=$R2/etc/systemd/system
+CONF2=$R2/etc/sap-refresh/sap-refresh.conf
+TLS2=$R2/var/lib/sap-refresh/tls
+FAKEBIN=$WORK/sahte-bin
+FAKELOG=$WORK/systemctl.log
+mkdir -p "$FAKEBIN"
+: > "$FAKELOG"
+# Sahte systemctl: çağrıları yazar; sap-refresh.service başlat/durdur kancaları çalıştırır.
+cat > "$FAKEBIN/systemctl" <<'EOS'
+#!/bin/bash
+echo "systemctl $*" >> "$FAKE_SYSTEMCTL_LOG"
+running() { [[ -f $FAKE_PIDFILE ]] && kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
+case "$*" in
+  "start sap-refresh.service") bash -c "$SAP_REFRESH_START_CMD" ;;
+  "stop sap-refresh.service") bash -c "$SAP_REFRESH_STOP_CMD" ;;
+  "restart sap-refresh.service") bash -c "$SAP_REFRESH_STOP_CMD"; bash -c "$SAP_REFRESH_START_CMD" ;;
+  "enable --now sap-refresh.service") running || bash -c "$SAP_REFRESH_START_CMD" ;;
+  "is-active --quiet sap-refresh.service"|"is-active sap-refresh.service") running ;;
+esac
+EOS
+chmod 755 "$FAKEBIN/systemctl"
+export FAKE_SYSTEMCTL_LOG=$FAKELOG FAKE_PIDFILE=$PIDFILE
+export SAP_REFRESH_START_CMD="setsid env -i '$SR2' serve --host 127.0.0.1 --port $PORT --tls-cert '$TLS2/cert.pem' --tls-key '$TLS2/key.pem' >>'$LOG' 2>&1 </dev/null & echo \$! >'$PIDFILE'"
+mkdir -p "$WORK/xo"
+tar -xzf "$OLDPKG" -C "$WORK/xo"
+PATH="$FAKEBIN:$PATH" "$WORK/xo/sap-refresh-$VO/install.sh" --root "$R2" --no-user </dev/null >"$WORK/eski-kurulum.out" 2>&1 \
+  || { cat "$WORK/eski-kurulum.out"; fail "eski sürüm kurulamadı"; }
+wait_version "$VO" || fail "eski sürüm ($VO) ayakta değil"
+[[ ! -e $UNITS2/sap-refresh-updater.path ]] || fail "eski kurulumda updater birimi var"
+echo "eski kurulum ayakta: $VO (birimsiz)"
+
+units_on() {  # birimler kurulu, doğru ve etkin
+  [[ -f $UNITS2/sap-refresh-updater.path && -f $UNITS2/sap-refresh-updater.service ]] || fail "updater birimleri yok"
+  grep -qx "PathExists=$R2/var/lib/sap-refresh/data/updates/request.json" "$UNITS2/sap-refresh-updater.path" \
+    || fail "path biriminde istek yolu yanlış"
+  grep -qx "ExecStart=$UPD2 --apply-request" "$UNITS2/sap-refresh-updater.service" || fail "updater ExecStart yanlış"
+  grep -qx "ConditionPathExists=$R2/opt/sap-refresh/current/sap-refresh-updater.service" "$UNITS2/sap-refresh-updater.service" \
+    || fail "updater koşulu yok"
+  grep -qx "systemctl enable --now sap-refresh-updater.path" "$FAKELOG" || fail "sap-refresh-updater.path etkinleştirilmedi"
+  # shellcheck disable=SC2016  # $ bilerek düz metin
+  grep -qx ': "${SAP_REFRESH_WEB_UPDATE:=1}"' "$CONF2" || fail "conf'ta WEB_UPDATE=1 yok"
+}
+units_off() {
+  [[ ! -e $UNITS2/sap-refresh-updater.path && ! -e $UNITS2/sap-refresh-updater.service ]] || fail "updater birimleri duruyor"
+  # shellcheck disable=SC2016  # $ bilerek düz metin
+  grep -qx ': "${SAP_REFRESH_WEB_UPDATE:=0}"' "$CONF2" || fail "conf'ta WEB_UPDATE=0 yok"
+}
+INST2() { PATH="$FAKEBIN:$PATH" "$R2/opt/sap-refresh/current/install.sh" --root "$R2" --no-user "$@" </dev/null; }
+V1R="$V1.r"; PKG1R=$(repack "$PKG1" "$V1" "$V1R" "$WORK/r1")
+V1S="$V1.s"; PKG1S=$(repack "$PKG1" "$V1" "$V1S" "$WORK/s1")
+
+step "eski güncelleyiciyle yükseltme $VO -> $V1: arayüzden güncelleme VARSAYILAN KAPALI"
+: > "$FAKELOG"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" "$PKG1" >"$WORK/yukselt.out" 2>&1 \
+  || { cat "$WORK/yukselt.out"; fail "eski güncelleyiciyle yükseltme başarısız"; }
+wait_version "$V1" || fail "yükseltme sonrası $V1 değil"
+units_off
+grep -q "arayüzden güncelleme kapalı; açmak için: install.sh --web-update" "$WORK/yukselt.out" || fail "kapalı bilgisi yazılmadı"
+[[ $(stat -c %a "$R2/var/lib/sap-refresh/data/updates") == 700 ]] || fail "istek dizini 700 değil"
+grep -q "SAP_REFRESH_CONF='$CONF2'" "$SR2" || fail "sarmalayıcı conf yolunu vermiyor"
+echo "birim yok; conf işareti 0; istek dizini 700"
+
+step "install.sh --web-update: birimler kurulur ve etkinleşir"
+: > "$FAKELOG"
+INST2 --web-update >"$WORK/web-ac.out" 2>&1 || { cat "$WORK/web-ac.out"; fail "--web-update başarısız"; }
+units_on
+grep -q "arayüzden güncelleme AÇIK" "$WORK/web-ac.out" || fail "açık bilgisi yazılmadı"
+echo "birimler yazıldı ve etkinleştirildi; conf işareti 1"
+
+step "yeni sürümde kullanıcı ekle ve kapat (şema sürümü artmamalı)"
+PW=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)
+for u in e2e1 e2e2; do printf '%s\n%s\n' "$PW" "$PW" | setsid env -i "$SR2" user add "$u" 2>/dev/null; done
+unset PW
+env -i "$SR2" user disable e2e2 >/dev/null
+env -i "$SR2" user list | sed 's/^/  /'
+
+step "--rollback (restore-db'siz) $V1 -> $VO: eski sürüm yeni web.db'yi açar; birimler kaldırılır"
+: > "$FAKELOG"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --rollback >"$WORK/geri2.out" 2>&1 \
+  || { cat "$WORK/geri2.out"; fail "geri dönüş başarısız"; }
+wait_version "$VO" || fail "geri dönüş sonrası $VO değil"
+[[ ! -e $UNITS2/sap-refresh-updater.path && ! -e $UNITS2/sap-refresh-updater.service ]] || fail "birimler kaldırılmadı"
+grep -qx "systemctl disable --now sap-refresh-updater.path" "$FAKELOG" || fail "path birimi durdurulmadı"
+! grep -q "SAP_REFRESH_WEB_UPDATE" "$CONF2" || fail "eski conf'ta WEB_UPDATE kaldı"
+cmp -s "$UPD2" "$R2/opt/sap-refresh/releases/$VO/sap-refresh-update" || fail "güncelleyici eski sürüme dönmedi"
+[[ $(env -i "$SR2" user list | tr '\n' ' ') == "e2e1 e2e2 " ]] || fail "eski sürüm kullanıcıları listeleyemedi"
+echo "eski sürüm sağlıklı ve kullanıcıları görüyor (Kapalı durumu eski sürümde uygulanmaz)"
+echo "birimler durduruldu ve kaldırıldı; conf ve güncelleyici $VO sürümünün"
+
+step "eski güncelleyiciyle başarısız yükseltme: eski güncelleyici geri döner, birim kalmaz"
+VB1="$V1.bozuk"
+B1=$WORK/bozuk1
+mkdir -p "$B1"
+tar -xzf "$PKG1" -C "$B1"
+mv "$B1/sap-refresh-$V1" "$B1/sap-refresh-$VB1"
+echo "$VB1" > "$B1/sap-refresh-$VB1/VERSION"
+echo 'raise SystemExit("bozuk paket: açılış hatası")' >> "$B1/sap-refresh-$VB1/app/web/main.py"
+PKGB1=$B1/sap-refresh-$VB1-linux-x86_64.tar.gz
+tar -C "$B1" -czf "$PKGB1" "sap-refresh-$VB1"
+rc=0
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --sha256 "$(sha256sum "$PKGB1" | awk '{print $1}')" "$PKGB1" \
+  >"$WORK/yukselt-bozuk.out" 2>&1 || rc=$?
+((rc != 0)) || fail "bozuk paket kabul edildi"
+wait_version "$VO" || fail "eski güncelleyicinin geri dönüşünden sonra $VO değil"
+[[ ! -e $UNITS2/sap-refresh-updater.path ]] || fail "varsayılan kapalıyken birim kaldı"
+! grep -q "SAP_REFRESH_WEB_UPDATE" "$CONF2" || fail "geri dönüşten sonra conf'ta WEB_UPDATE kaldı"
+echo "eski sürüm ayakta; birim yok; conf eski"
+
+step "tercih yokken yeniden yükseltme ($VO -> $V1R) kapalı; --web-update; güncelleme ($V1R -> $V1S) tercihi korur"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" "$PKG1R" >"$WORK/yukselt2.out" 2>&1 \
+  || { cat "$WORK/yukselt2.out"; fail "yeniden yükseltme başarısız"; }
+wait_version "$V1R" || fail "$V1R ayakta değil"
+units_off
+: > "$FAKELOG"
+INST2 --web-update >/dev/null 2>&1 || fail "--web-update başarısız"
+units_on
+: > "$FAKELOG"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" "$PKG1S" >"$WORK/yukselt3.out" 2>&1 \
+  || { cat "$WORK/yukselt3.out"; fail "$V1S güncellemesi başarısız"; }
+wait_version "$V1S" || fail "$V1S ayakta değil"
+units_on
+: > "$FAKELOG"
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --rollback >"$WORK/geri3.out" 2>&1 || fail "$V1R'ye geri dönüş başarısız"
+wait_version "$V1R" || fail "$V1R ayakta değil"
+units_on
+echo "açık tercih güncellemede ve geri dönüşte korundu"
+
+step "install.sh --no-web-update: birimler durur ve kalkar, bekleyen istek/paket silinir; root tarafı reddeder"
+UPDDIR2=$R2/var/lib/sap-refresh/data/updates
+echo '{}' > "$UPDDIR2/request.json"
+cp "$PKG1R" "$UPDDIR2/$(printf 'a%.0s' {1..64}).tar.gz"
+: > "$FAKELOG"
+INST2 --no-web-update >/dev/null 2>&1 || fail "--no-web-update başarısız"
+units_off
+grep -qx "systemctl disable --now sap-refresh-updater.path" "$FAKELOG" || fail "path birimi durdurulmadı"
+[[ -z $(ls -A "$UPDDIR2") ]] || fail "bekleyen istek/paket silinmedi: $(ls -A "$UPDDIR2")"
+INST2 >/dev/null 2>&1 || fail "seçeneksiz yeniden kurulum başarısız"
+units_off
+sha=$(sha256sum "$PKG1S" | awk '{print $1}')
+cp "$PKG1S" "$UPDDIR2/$sha.tar.gz"
+printf '{"format":1,"id":"%s","package":"%s.tar.gz","sha256":"%s","user":"e2e","time":"2026-12-10T10:00:00Z"}\n' \
+  "$(printf 'b%.0s' {1..32})" "$sha" "$sha" > "$UPDDIR2/request.json"
+rc=0
+PATH="$FAKEBIN:$PATH" "$UPD2" --root "$R2" --apply-request >"$WORK/kapali2.out" 2>&1 || rc=$?
+((rc != 0)) && grep -q "bu kurulumda kapalı" "$WORK/kapali2.out" || fail "kapalı kurulumda istek reddedilmedi"
+[[ -z $(find "$UPDDIR2" -maxdepth 1 \( -name request.json -o -name '*.tar.gz' \)) ]] || fail "reddedilen istek/paket silinmedi"
+wait_version "$V1R" || fail "red sonrası $V1R ayakta değil"
+stop_server
+echo "kapatıldı; seçeneksiz kurulum kapalı tercihi korudu; root tarafı isteği reddedip sildi"
 
 echo
 echo "UÇTAN UCA: TAMAM"

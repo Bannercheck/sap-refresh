@@ -4,6 +4,7 @@
 #   sap-refresh-update [--sha256 <özet>] [--force] <paket.tar.gz>
 #   sap-refresh-update --rollback [--restore-db]
 #   sap-refresh-update --status
+#   sap-refresh-update --apply-request   (sap-refresh-updater.service çalıştırır)
 #
 # Ortak seçenekler: --root <dizin> (sınama için kök öneki), --no-systemd (servis yerine
 # SAP_REFRESH_STOP_CMD / SAP_REFRESH_START_CMD kancaları çalışır).
@@ -18,12 +19,23 @@
 # içinde ok ve sürüm eşleşmeli. Servis durduktan sonra hata, INT/TERM/HUP ya da sağlık hatası:
 # eski sürüm, eski yardımcılar ve yedek geri gelir, servis başlar, çıkış kodu sıfırdan farklı.
 # Son 3 sürüm ve son 5 yedek saklanır.
+#
+# --apply-request: web arayüzünün <veri>/data/updates/request.json isteği. İstek ve paket
+# GÜVENİLMEZ girdidir (servis kullanıcısının yazabildiği dizin): o dizindeki her dosya işlemi
+# (stat, okuma, silme, sonuç yazma) servis kullanıcısının yetkisiyle yapılır (runuser), böylece
+# sembolik bağ ya da dizin değiştirme root'a fazladan bir şey okutamaz/sildiremez. İstek tek
+# satır, sabit anahtar sırası, ek alan yok (bash düzenli ifadesi; eval/source yok). Paket normal
+# dosya olmalı (kopyadan önce ve sonra), root'a ait 700 geçici dizine kopyalanır, boyut sınırı ve
+# sha256 KOPYA üzerinde denetlenir, sonra normal güncelleme (--sha256) çalışır. İstek ve paket her
+# durumda silinir; sonuç (basarili / geri_donuldu / reddedildi, sürümler, günlüğün son 40 satırı)
+# result.json'a yazılır.
 set -euo pipefail
 umask 022
 
 KEEP_RELEASES=3
 KEEP_BACKUPS=5
 HEALTH_TIMEOUT=${SAP_REFRESH_HEALTH_TIMEOUT:-30}
+MAX_PACKAGE=$((300 * 1024 * 1024))
 
 die() { echo "Hata: $*" >&2; exit 1; }
 note() { echo "==> $*"; }
@@ -72,12 +84,13 @@ while (($#)); do
     --rollback) MODE=rollback; shift ;;
     --restore-db) RESTORE_DB=1; shift ;;
     --status) MODE=status; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --apply-request) MODE=apply; shift ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     -*) die "bilinmeyen seçenek: $1" ;;
     *) [[ -z $PKG ]] || die "tek paket verin"; PKG=$1; MODE=${MODE:-update}; shift ;;
   esac
 done
-[[ -n $MODE ]] || die "kullanım: sap-refresh-update <paket.tar.gz> | --rollback [--restore-db] | --status"
+[[ -n $MODE ]] || die "kullanım: sap-refresh-update <paket.tar.gz> | --rollback [--restore-db] | --status | --apply-request"
 [[ $MODE != update || -n $PKG ]] || die "paket verin"
 if [[ $MODE != update && -n $PKG ]]; then die "--$MODE ile paket verilmez"; fi
 ((RESTORE_DB == 0)) || [[ $MODE == rollback ]] || die "--restore-db yalnızca --rollback ile"
@@ -112,6 +125,8 @@ R_STATE=$ROOT$STATE
 WRAPPER=$ROOT$BIN_DIR/sap-refresh
 UPDATER=$ROOT$BIN_DIR/sap-refresh-update
 UNIT=$ROOT$UNIT_DIR/sap-refresh.service
+UPATH=$ROOT$UNIT_DIR/sap-refresh-updater.path
+USVC=$ROOT$UNIT_DIR/sap-refresh-updater.service
 REL_DIR=$R_PREFIX/releases
 [[ -d $REL_DIR ]] || die "kurulum bulunamadı: $REL_DIR (önce install.sh)"
 
@@ -195,22 +210,33 @@ HELPERS_SAVE=""
 save_helpers() {  # var olanların kopyası (sap-refresh.conf dahil): geri dönüşte aynen geri yazılır
   local f
   HELPERS_SAVE=$(mktemp -d "$REL_DIR/.yardimcilar.XXXXXX")
-  for f in "$WRAPPER" "$UPDATER" "$UNIT" "$CONF"; do
+  for f in "$WRAPPER" "$UPDATER" "$UNIT" "$CONF" "$UPATH" "$USVC"; do
     if [[ -f $f ]]; then cp -p "$f" "$HELPERS_SAVE/$(basename "$f")"; fi
   done
+}
+
+# drop_updater_units: arayüzden güncelleme birimlerini durdurur ve kaldırır (bu birimleri
+# bilmeyen bir sürüme dönüşte; o sürümün güncelleyicisi --apply-request'i tanımaz).
+drop_updater_units() {
+  [[ -f $UPATH || -f $USVC ]] || return 0
+  if ((SYSTEMD)); then systemctl disable --now sap-refresh-updater.path 9>&- || warn "sap-refresh-updater.path durdurulamadı"; fi
+  rm -f "$UPATH" "$USVC"
+  note "arayüzden güncelleme birimleri kaldırıldı (dönülen sürüm bunları bilmiyor)"
 }
 
 restore_helpers() {
   local f
   [[ -n $HELPERS_SAVE && -d $HELPERS_SAVE ]] || return 0
-  for f in "$WRAPPER" "$UPDATER" "$UNIT" "$CONF"; do
+  for f in "$WRAPPER" "$UPDATER" "$UNIT" "$CONF" "$UPATH" "$USVC"; do
     if [[ -f $HELPERS_SAVE/$(basename "$f") ]]; then
       cp -p "$HELPERS_SAVE/$(basename "$f")" "$f.geri"
       mv -f "$f.geri" "$f"  # atomik; çalışan bu betik eski düğümü okumaya devam eder
     fi
   done
+  # Önceden olmayan güncelleyici birimleri (yeni paket yazdıysa) kaldırılır.
+  if [[ ! -f $HELPERS_SAVE/$(basename "$UPATH") ]]; then drop_updater_units; fi
   if ((SYSTEMD)); then systemctl daemon-reload 9>&- || warn "systemctl daemon-reload başarısız"; fi
-  note "sarmalayıcı, güncelleyici, birim ve sap-refresh.conf eski haline döndü"
+  note "sarmalayıcı, güncelleyici, birimler ve sap-refresh.conf eski haline döndü"
 }
 
 # write_helpers <sürüm dizini>: o sürümün install.sh'ı "yalnızca yardımcılar" kipinde.
@@ -272,6 +298,153 @@ status() {
 
 if [[ $MODE == status ]]; then status; exit 0; fi
 if [[ -z $ROOT && $(id -u) -ne 0 ]]; then die "root olarak çalıştırın"; fi
+
+# --- arayüzden güncelleme isteği (sap-refresh-updater.service) ---
+# as_svc <komut...>: servis kullanıcısının yazabildiği dizindeki her dosya işlemi o kullanıcının
+# yetkisiyle (root ve --no-user kurulumda ya da --root sınamasında doğrudan).
+as_svc() {
+  if [[ -n $SVC_USER && $(id -u) -eq 0 ]]; then runuser -u "$SVC_USER" -- "$@"; else "$@"; fi
+}
+
+json_str() {  # JSON dizgisi: \ ve " kaçışlı, sekme boşluk, diğer denetim karakterleri silinir
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\t'/ }
+  s=$(printf '%s' "$s" | LC_ALL=C tr -d '\000-\037\177')
+  printf '"%s"' "$s"
+}
+
+A_WORK=""
+A_LOG=/dev/null
+A_ID=""
+A_USER=""
+A_SHA=""
+A_PKG=""
+A_OLD=""
+A_UPD_DIR=""
+A_SNAPSHOT=()   # istek anında dizindeki yüklenmiş paketler (ayrıştırılamayan istekte silinir)
+
+# shellcheck disable=SC2329  # tuzaktan çağrılır
+apply_finish() {
+  local rc=$? status=reddedildi line first=1 out
+  set +e
+  if ((rc == 0)); then
+    status=basarili
+  elif grep -q "dönülüyor" "$A_LOG" 2>/dev/null; then
+    status=geri_donuldu
+  fi
+  echo "==> sonuç: $status (çıkış $rc)" | tee -a "$A_LOG"
+  # Önce paket(ler), EN SON istek: istek durdukça web yeni yükleme kabul etmez, böylece yeni
+  # gelen bir paket silinmez; path birimi de istek silinince yeniden tetiklenmez.
+  local f
+  if [[ -n $A_PKG ]]; then
+    as_svc rm -f -- "$A_UPD_DIR/$A_PKG"
+  else
+    # İstek ayrıştırılamadı: hangi paket olduğu bilinmez; istek anında var olanlar silinir.
+    for f in "${A_SNAPSHOT[@]}"; do as_svc rm -f -- "$A_UPD_DIR/$f"; done
+  fi
+  remove_request
+  out=$A_WORK/result.json
+  {
+    printf '{"format":1,"id":%s,"status":%s,"user":%s,"sha256":%s,' "$(json_str "$A_ID")" \
+      "$(json_str "$status")" "$(json_str "$A_USER")" "$(json_str "$A_SHA")"
+    printf '"old_version":%s,"version":%s,"finished":%s,"log":[' "$(json_str "$A_OLD")" \
+      "$(json_str "$(link_version current)")" "$(json_str "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+    while IFS= read -r line || [[ -n $line ]]; do
+      ((first)) || printf ','
+      first=0
+      json_str "${line:0:500}"
+    done < <(tail -n 40 "$A_LOG")
+    printf ']}\n'
+  } > "$out"
+  if as_svc tee -- "$A_UPD_DIR/.result.tmp" < "$out" >/dev/null \
+     && as_svc chmod 600 -- "$A_UPD_DIR/.result.tmp" \
+     && as_svc mv -f -- "$A_UPD_DIR/.result.tmp" "$A_UPD_DIR/result.json"; then
+    echo "==> sonuç yazıldı: $A_UPD_DIR/result.json"
+  else
+    echo "Uyarı: sonuç dosyası yazılamadı: $A_UPD_DIR/result.json" >&2
+  fi
+  rm -rf "$A_WORK"
+  exit "$rc"
+}
+
+# remove_request: istek her durumda kaldırılır. Normal dosya değilse (dizin, FIFO, bağ) son
+# çare olarak servis kullanıcısıyla tam o yol `rm -rf` edilir. Yine kaldırılamazsa (ör. runuser
+# başarısız) path birimi durdurulur ki sonsuz tetiklenmesin; kurtarma komutu günlüğe yazılır.
+remove_request() {
+  local req=$A_UPD_DIR/request.json
+  as_svc rm -f -- "$req" 2>/dev/null
+  if as_svc test -e "$req" -o -L "$req" 2>/dev/null; then
+    as_svc rm -rf -- "$req" 2>/dev/null
+  fi
+  if [[ -e $req || -L $req ]] || ! as_svc true 2>/dev/null; then
+    echo "Hata: istek kaldırılamadı: $req" | tee -a "$A_LOG" >&2
+    if ((SYSTEMD)); then
+      systemctl stop sap-refresh-updater.path || true
+      echo "sap-refresh-updater.path durduruldu. Kurtarma: sudo rm -rf -- '$req' && sudo systemctl start sap-refresh-updater.path" | tee -a "$A_LOG" >&2
+    else
+      echo "Kurtarma: sudo rm -rf -- '$req'" | tee -a "$A_LOG" >&2
+    fi
+  fi
+}
+
+apply_request() {
+  local req size ftype after copy actual rc
+  A_UPD_DIR=$R_STATE/data/updates
+  A_OLD=$(link_version current)
+  A_WORK=$(mktemp -d "${TMPDIR:-/tmp}/sap-refresh-istek.XXXXXX")  # root'a ait, 700
+  A_LOG=$A_WORK/log
+  : > "$A_LOG"
+  die() { echo "Hata: $*" | tee -a "$A_LOG" >&2; exit 1; }
+  note() { echo "==> $*" | tee -a "$A_LOG"; }
+  trap apply_finish EXIT
+  trap 'exit 130' INT TERM HUP
+  note "arayüzden güncelleme isteği: $A_UPD_DIR/request.json"
+  [[ -d $A_UPD_DIR && ! -L $A_UPD_DIR ]] || die "istek dizini yok ya da sembolik bağ: $A_UPD_DIR"
+  mapfile -t A_SNAPSHOT < <(as_svc find "$A_UPD_DIR" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) \
+    -regextype posix-egrep -regex '.*/[0-9a-f]{64}\.tar\.gz' -printf '%f\n' 2>/dev/null)
+  # Çift savunma: kurulumda arayüzden güncelleme kapalıysa (install.sh --no-web-update ya da
+  # varsayılan) istek reddedilir ve silinir.
+  [[ ${SAP_REFRESH_WEB_UPDATE:-0} == 1 ]] || die "arayüzden güncelleme bu kurulumda kapalı (install.sh --web-update ile açılır); istek reddedildi"
+  ftype=$(as_svc stat -c '%F|%s' -- "$A_UPD_DIR/request.json" 2>/dev/null) || die "istek dosyası yok"
+  [[ ${ftype%|*} == "regular file" ]] || die "istek dosyası normal dosya değil (${ftype%|*}); reddedildi"
+  size=${ftype##*|}
+  ((size <= 1024)) || die "istek dosyası çok büyük ($size bayt)"
+  req=$(as_svc timeout 10 head -c 1025 -- "$A_UPD_DIR/request.json") || die "istek dosyası okunamadı"
+  # Tek satır + \n; NUL ya da ikinci satır boyut farkıyla yakalanır.
+  (( ${#req} + 1 == size )) || die "istek dosyası beklenen biçimde değil (boyut)"
+  local re='^\{"format":1,"id":"([0-9a-f]{32})","package":"([0-9a-f]{64})\.tar\.gz","sha256":"([0-9a-f]{64})","user":"([a-z0-9_.-]{2,32})","time":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"\}$'
+  [[ $req =~ $re ]] || die "istek dosyası beklenen biçimde değil (yalnızca format, id, package, sha256, user, time)"
+  [[ ${BASH_REMATCH[2]} == "${BASH_REMATCH[3]}" ]] || die "paket adı özetle uyuşmuyor"
+  A_ID=${BASH_REMATCH[1]}
+  A_SHA=${BASH_REMATCH[3]}
+  A_USER=${BASH_REMATCH[4]}
+  A_PKG=$A_SHA.tar.gz
+  note "isteyen: $A_USER, sha256: $A_SHA"
+  ftype=$(as_svc stat -c '%F|%s' -- "$A_UPD_DIR/$A_PKG" 2>/dev/null) || die "paket yok: $A_PKG"
+  [[ ${ftype%|*} == "regular file" ]] || die "paket normal dosya değil (${ftype%|*}; sembolik bağ reddedilir)"
+  ((${ftype##*|} <= MAX_PACKAGE)) || die "paket çok büyük (${ftype##*|} bayt; en çok $MAX_PACKAGE)"
+  copy=$A_WORK/paket.tar.gz
+  as_svc timeout 600 head -c $((MAX_PACKAGE + 1)) -- "$A_UPD_DIR/$A_PKG" > "$copy" || die "paket kopyalanamadı"
+  after=$(as_svc stat -c '%F' -- "$A_UPD_DIR/$A_PKG" 2>/dev/null) || die "paket kopyalanırken kayboldu"
+  [[ $after == "regular file" ]] || die "paket kopyalanırken değişti ($after)"
+  [[ -f $copy && ! -L $copy ]] || die "kopya normal dosya değil"
+  (($(stat -c %s "$copy") <= MAX_PACKAGE)) || die "paket çok büyük (kopya)"
+  actual=$(sha256sum "$copy" | awk '{print $1}')
+  [[ $actual == "$A_SHA" ]] || die "sha256 uyuşmuyor (kopya üzerinde: $actual); paket yüklendikten sonra değişmiş olabilir"
+  note "kopya doğrulandı; güncelleme başlıyor"
+  local args=()
+  if [[ -n $ROOT ]]; then args+=(--root "$ROOT"); fi
+  if ((NO_SYSTEMD)); then args+=(--no-systemd); fi
+  set +e
+  "$0" "${args[@]}" --sha256 "$A_SHA" "$copy" 2>&1 | tee -a "$A_LOG"
+  rc=${PIPESTATUS[0]}
+  set -e
+  exit "$rc"
+}
+
+if [[ $MODE == apply ]]; then apply_request; fi
 command -v flock >/dev/null || die "flock bulunamadı (util-linux)"
 exec 9>"$R_PREFIX/.update.lock"
 flock -n 9 || die "başka bir güncelleme sürüyor"
@@ -385,6 +558,10 @@ if [[ $MODE == rollback ]]; then
   set_link previous "$OLD"
   if ((RESTORE_DB)); then restore_db "$src_backup"; fi
   write_helpers "$REL_DIR/$PREV"
+  if ! grep -q 'sap-refresh-updater' "$REL_DIR/$PREV/install.sh" 2>/dev/null; then
+    drop_updater_units
+    if ((SYSTEMD)); then systemctl daemon-reload 9>&- || warn "systemctl daemon-reload başarısız"; fi
+  fi
   svc start
   if health "$PREV"; then
     STAGE=finished

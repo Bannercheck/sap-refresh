@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, field, when, notices as show_notices %}
+{% block alerts %}{{ show_notices(notices|default([])) }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Kullanıcı: {{ u.name }}</h1>
+  {% include "_admin_tabs.html" %}
+</div>
+<p class="back-link"><a class="btn btn-ghost" href="/admin/users">{{ icon("i-back") }}<span>Kullanıcılara dön</span></a></p>
+<section class="panel" aria-labelledby="state-heading">
+  <h2 id="state-heading">Durum</h2>
+  <dl class="user-facts">
+    <div><dt>Durum</dt><dd>{{ status_names[status] }}{% if status == "locked" %} (hatalı giriş; {{ when(u.locked_until) }} tarihine kadar){% endif %}</dd></div>
+    <div><dt>Son giriş</dt><dd>{{ when(u.last_login) }}</dd></div>
+    <div><dt>Eklenme</dt><dd>{{ when(u.created_at) }}</dd></div>
+    <div><dt>Parola</dt><dd>{{ "Parola değiştirmeli (ilk girişte)" if u.must_change else "-" }}</dd></div>
+  </dl>
+  <div class="user-actions">
+    {% if status == "locked" %}
+    <form class="action-form" method="post" action="/admin/users/{{ u.name }}/unlock">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn" type="submit">{{ icon("i-key") }}<span>Kilidi aç</span></button>
+    </form>
+    {% endif %}
+    {% if u.active %}
+    {% if u.name != user %}
+    <form class="action-form" method="post" action="/admin/users/{{ u.name }}/disable">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn-danger-outline" type="submit">{{ icon("i-skip") }}<span>Kapat</span></button>
+    </form>
+    {% else %}
+    <p class="table-note">Kendinizi kapatamazsınız. Parolanızı <a href="/password">Parolamı değiştir</a> sayfasından değiştirin.</p>
+    {% endif %}
+    {% else %}
+    <form class="action-form" method="post" action="/admin/users/{{ u.name }}/enable">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn" type="submit">{{ icon("i-play") }}<span>Aç</span></button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+{% if u.name != user %}
+<section class="panel" aria-labelledby="reset-heading">
+  <h2 id="reset-heading">Parola sıfırla</h2>
+  <p class="field-hint">Geçici parola verilir; kullanıcının açık oturumları kapanır ve ilk girişte parolasını değiştirir.</p>
+  <form class="user-form" method="post" action="/admin/users/{{ u.name }}/reset" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form-grid">
+      {{ field("password", "Geçici parola", "", field_errors.get("password"), "En az " ~ min_password ~ " karakter; kullanıcı adıyla aynı olamaz", type="password", attrs='autocomplete="new-password"') }}
+      {{ field("password2", "Geçici parola (tekrar)", "", field_errors.get("password2"), None, type="password", attrs='autocomplete="new-password"') }}
+    </div>
+    <p class="form-actions"><button class="btn btn-primary" type="submit">{{ icon("i-key") }}<span>Parola sıfırla</span></button></p>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

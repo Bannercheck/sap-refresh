@@ -158,10 +158,10 @@ def test_polling_does_not_keep_session_alive(paths, run_id):
     for c in (poller, user):
         assert login(c).status_code == 303
     hx = {"HX-Request": "true"}
-    clock.at += timedelta(hours=5)
+    clock.at += timedelta(minutes=20)
     assert poller.get(f"/runs/{run_id}/steps", headers=hx).status_code == 200
     assert user.get(f"/runs/{run_id}").status_code == 200
-    clock.at += timedelta(hours=3)   # girişten 8 saat sonra
+    clock.at += timedelta(minutes=10)   # girişten 30 dk sonra
     r = poller.get(f"/runs/{run_id}/steps", headers=hx, follow_redirects=False)
     assert r.status_code == 401 and r.headers["hx-redirect"] == "/login"
     assert user.get(f"/runs/{run_id}/steps", headers=hx).status_code == 200
